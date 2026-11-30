@@ -1,13 +1,13 @@
 import { useMemo, useState } from "react";
-import { FileSpreadsheet, HardHat, Search } from "lucide-react";
-import { useGet } from "@/api/hooks";
+import { CalendarDays, HardHat, Search } from "lucide-react";
+import { api } from "@/api/client";
+import { useAction, useGet } from "@/api/hooks";
 import { useAuth } from "@/auth/AuthContext";
 import { DateRangeFilter, iso, monthStartISO, rangeLabel } from "@/components/DateRangeFilter";
-import { Badge, Button, Card, Empty, Input, PageHeader, Segmented, Select, Skeleton, StatTile } from "@/components/ui";
+import { Badge, Button, Card, Empty, Field, Input, Modal, PageHeader, Segmented, Select, Skeleton, StatTile } from "@/components/ui";
 import { cn } from "@/lib/cn";
 import { date } from "@/lib/format";
 import { useUrlState } from "@/lib/useUrlState";
-import { SalaryModal } from "./SalaryModal";
 import { WorkerSheetsLink } from "./SalarySheets";
 import { WorkerFiles, WorkerMonths, WorkerProfilePanel } from "./WorkerFolder";
 import { som, usd } from "./shared";
@@ -191,7 +191,7 @@ function CardView({ card, period }: { card: WorkerCard; period: string }) {
   const folder = !!card.worker_id && can("accounting.view_worker");
   return (
     <div className="space-y-4">
-      {salary && <SalaryModal card={card} onClose={() => setSalary(false)} />}
+      {salary && <PayDayModal card={card} onClose={() => setSalary(false)} />}
       <div className="card flex flex-wrap items-center gap-4 p-5">
         <div className="grid h-14 w-14 shrink-0 place-items-center rounded-2xl bg-brand-500 text-lg font-bold text-white">{initials(card.name)}</div>
         <div className="min-w-0 flex-1">
@@ -208,8 +208,8 @@ function CardView({ card, period }: { card: WorkerCard; period: string }) {
         </div>
         {card.worker_id && <WorkerSheetsLink workerId={card.worker_id} />}
         {folder && (
-          <Button variant="outline" icon={<FileSpreadsheet className="h-4 w-4" />} onClick={() => setSalary(true)}>
-            Excel (eski)
+          <Button variant="outline" icon={<CalendarDays className="h-4 w-4" />} onClick={() => setSalary(true)}>
+            Oylik kuni
           </Button>
         )}
       </div>
@@ -323,5 +323,42 @@ export default function WorkerCardPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+/** The worker's pay day (oylik kuni): the salary sheet's period and the bot's reminder
+ * to the accountant follow it. The old Excel salary is gone — sheets are on the site. */
+function PayDayModal({ card, onClose }: { card: WorkerCard; onClose: () => void }) {
+  const { can } = useAuth();
+  const canEdit = can("accounting.change_worker");
+  const [payDay, setPayDay] = useState(card.pay_day ? String(card.pay_day) : "");
+  const n = Number(payDay);
+  const valid = payDay === "" || (Number.isInteger(n) && n >= 1 && n <= 31);
+  const save = useAction(() => api.patch(`/finance/workers/${card.worker_id}/`, { pay_day: payDay ? n : null }), {
+    success: "Oylik kuni saqlandi",
+    invalidate: ["/finance/"],
+    onSuccess: onClose,
+  });
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`🗓 Oylik kuni — ${card.name}`}
+      footer={
+        canEdit && (
+          <Button loading={save.isPending} disabled={!valid || payDay === (card.pay_day ? String(card.pay_day) : "")} onClick={() => save.mutate()}>
+            Saqlash
+          </Button>
+        )
+      }
+    >
+      <Field
+        label="Har oyning nechanchi sanasi"
+        hint="Oylik varag'ining davri shu kunga qarab olinadi; bir kun oldin bugalterga botda eslatma keladi. Bo'sh — oy oxiri."
+        error={valid ? undefined : "1 dan 31 gacha son yozing."}
+      >
+        <Input type="number" min={1} max={31} placeholder="masalan 10" value={payDay} disabled={!canEdit} onChange={(e) => setPayDay(e.target.value)} />
+      </Field>
+    </Modal>
   );
 }

@@ -435,3 +435,14 @@ def test_list_filters_and_pdf(admin_api, people, orders):
     opts =admin_api.get(f"{URL}options/")
     assert opts.status_code == 200 and {k["value"] for k in opts.data["kinds"]} >= {"sborka", "zamer"}
     assert SalarySheet.objects.count() == 1
+
+
+def test_a_deduction_may_be_zero_but_never_negative(admin_api, people, orders):
+    s = new(admin_api, people[2], "ofis")
+    ok = patch(admin_api, s, fixed="3000000", lines=[{"section": "deduction", "title": "Beydjik", "amount": "0"}])
+    assert ok.status_code == 200, ok.data
+    assert Decimal(ok.data["totals"]["minus_total"]) == 0
+    bad = patch(admin_api, s, lines=[{"section": "deduction", "title": "Beydjik", "amount": "-5"}])
+    assert bad.status_code == 400
+    job = patch(admin_api, s, lines=[{"section": "taken", "order_ref": "370", "amount": "0"}])
+    assert job.status_code == 400  # other rows still need a sum

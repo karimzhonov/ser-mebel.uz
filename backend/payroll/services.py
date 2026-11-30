@@ -830,8 +830,14 @@ def _clean_lines(kind: str, raw, sheet: SalarySheet) -> list[dict] | None:
             )
             continue
         amount = D(ln.get("amount"))
-        if amount <= 0:
-            raise ServiceError(f"{i}-qator: summa 0 dan katta bo'lsin.", "lines")
+        # owner's rule: an «ushlanma» row may stay at 0 (written down, nothing kept back)
+        if amount < 0 or (amount == 0 and sec != LineSection.DEDUCTION):
+            raise ServiceError(
+                f"{i}-qator: summa manfiy bo'lmasin."
+                if sec == LineSection.DEDUCTION
+                else f"{i}-qator: summa 0 dan katta bo'lsin.",
+                "lines",
+            )
         cur = ln.get("currency") or ("USD" if sec in USD_SECTIONS else "UZS")
         if sec in (LineSection.JOB, LineSection.CAR):
             cur = "UZS"
