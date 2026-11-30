@@ -2514,7 +2514,7 @@ def _debt_money(
     return amount, None, None
 
 
-MAX_DEBT_ALLOCATIONS = 10
+MAX_DEBT_ALLOCATIONS = 20
 
 
 def debt_order_q(ref: str, *, contains: bool = False) -> Q:

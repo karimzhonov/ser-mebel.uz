@@ -6,7 +6,7 @@ import { inCur } from "./shared";
 import type { Debt, DebtAllocation } from "./types";
 
 /** Same limit as the backend's MAX_DEBT_ALLOCATIONS. */
-export const MAX_ALLOCATIONS = 10;
+export const MAX_ALLOCATIONS = 20;
 
 /** "12.50" -> 1250. null for anything that is not a non-negative amount with at most two
  * meaningful decimals. Parsed as text, so no float rounding reaches the money. */

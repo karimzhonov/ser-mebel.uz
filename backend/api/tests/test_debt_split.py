@@ -573,10 +573,10 @@ def test_validation_aliases_are_canonicalised_on_save(orders):
 def test_validation_unknown_order_and_too_many_and_malformed(orders):
     bad(allocations=split_rows(("406", "50"), ("99999", "50")), amount=100)
     bad(allocations=split_rows(("406", "50"), ("x" * 40, "50")), amount=100)
-    rows = [{"ref": f"SM-{i:03d}", "amount": "1"} for i in range(11)]
+    rows = [{"ref": f"SM-{i:03d}", "amount": "1"} for i in range(21)]
     for r in [x["ref"] for x in rows]:
         ManualOrder.objects.create(ref=r)
-    bad(allocations=rows, amount=11)
+    bad(allocations=rows, amount=21)  # more than 20 orders
     ok = S.create_debt(
         creditor="c",
         item="i",

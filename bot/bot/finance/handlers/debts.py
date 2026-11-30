@@ -30,7 +30,7 @@ from bot.finance.ctx import Ctx
 logger = logging.getLogger(__name__)
 
 AMOUNT_HINT = "masalan: 250000, 1.5 mln yoki 300$"
-MAX_ROWS = 10  # orders one debt can be split over (the backend caps it too)
+MAX_ROWS = 20  # orders one debt can be split over (the backend caps it too)
 
 
 # ====================================================================== views
