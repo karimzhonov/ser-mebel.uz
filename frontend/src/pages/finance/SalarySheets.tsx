@@ -983,7 +983,7 @@ function LinesCard({
                             {li.order.total_usd && ` · ${usd(li.order.total_usd)}`}
                           </div>
                         )}
-                        {li?.order?.cancelled && section !== "deduction" && (
+                        {li?.order?.cancelled && (
                           <div className="mt-0.5 max-w-[11rem] text-xs font-medium text-rose-600">Bekor qilingan — to'lanmaydi</div>
                         )}
                       </td>
