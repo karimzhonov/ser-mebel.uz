@@ -7,7 +7,7 @@ from metering.design.models import DesignType
 from metering.models import Metering
 from oauth.models import User
 from order.assembly.models import Assembly
-from order.constants import ORDER_CHANGE_STATUS_PERMISSION, OrderStatus
+from order.constants import CANCELLABLE, ORDER_CHANGE_STATUS_PERMISSION, OrderStatus
 from order.detailing.models import Detailing
 from order.models import Factory, Order
 from order.painter.models import Painter, PainterPart, PainterType
@@ -18,6 +18,7 @@ from order.rover.services import can_check_rover
 from order.services import (
     ASSEMBLY_SEND_MSG,
     INSTALLING_CONFIRM_MSG,
+    can_cancel_order,
     can_send_to_assembly,
     can_send_to_detailing,
     installing_needs_head_confirm,
@@ -132,6 +133,7 @@ class OrderDetailSerializer(OrderSerializer):
     production = serializers.SerializerMethodField()
     actions = serializers.SerializerMethodField()
     advance_pending = serializers.SerializerMethodField()
+    cancellation = serializers.SerializerMethodField()
 
     class Meta(OrderSerializer.Meta):
         fields = OrderSerializer.Meta.fields + [
@@ -140,8 +142,39 @@ class OrderDetailSerializer(OrderSerializer):
             "actions",
             "calculation",
             "advance_pending",
+            "cancellation",
         ]
         read_only_fields = fields
+
+    def get_cancellation(self, obj):
+        """Why / when / who cancelled the order, and what went back to the client (None
+        unless it is cancelled now). Money only for who may see order prices."""
+        if obj.status != OrderStatus.CANCELLED:
+            return None
+        c = (
+            obj.cancellations.filter(restored_at__isnull=True)
+            .select_related("cancelled_by", "refund_operation")
+            .first()
+        )
+        if c is None:
+            return None
+        data = {
+            "from_status": c.from_status,
+            "from_status_label": uz.order_status(c.from_status),
+            "reason": c.reason,
+            "cancelled_at": c.cancelled_at,
+            "cancelled_by": (
+                {"id": c.cancelled_by_id, "name": c.cancelled_by.name} if c.cancelled_by else None
+            ),
+        }
+        if can_view_price(self.context.get("request")):
+            data.update(
+                refund_amount=float(c.refund_amount),
+                refund_currency=c.refund_currency,
+                refund_orig=None if c.refund_orig is None else float(c.refund_orig),
+                refund_operation_number=c.refund_operation.number if c.refund_operation else None,
+            )
+        return data
 
     def get_advance_pending(self, obj):
         """The advance entered at creation, still waiting for the boss (None if none)."""
@@ -220,11 +253,16 @@ class OrderDetailSerializer(OrderSerializer):
         confirm_blocked = obj.status == OrderStatus.INSTALLING and installing_needs_head_confirm(
             obj
         )
+        cancelled = obj.status == OrderStatus.CANCELLED
         return {
-            "edit": user.has_perm("order.change_order"),
+            # owner only: «Bekor qilish» / «Tiklash»
+            "cancel": can_cancel_order(user) and obj.status in CANCELLABLE,
+            "restore": can_cancel_order(user) and cancelled,
+            "edit": user.has_perm("order.change_order") and not cancelled,
             "detailing": can_send_to_detailing(user) and obj.status == OrderStatus.CREATED,
             # move the detailing deadline from the order page (POST orders/{id}/detailing-due/)
             "detailing_due": can_send_to_detailing(user)
+            and not cancelled
             and getattr(obj, "detailing", None) is not None
             and not obj.detailing.done,
             # «Yaratildi» → detailing only through «Detalirovkaga yuborish» (with a deadline)
@@ -235,7 +273,8 @@ class OrderDetailSerializer(OrderSerializer):
                 OrderStatus.DETAILING,
                 OrderStatus.ASSEMBLY,  # only via «Yig'ishga yuborish»
             )
-            and not confirm_blocked,
+            and not confirm_blocked
+            and not cancelled,
             # «Установка» with an assembly: «Готов» only via the head's «Tayyor» (Yig'ish page)
             "next_status_hint": INSTALLING_CONFIRM_MSG if confirm_blocked else None,
             # «Xomashyo buyurtmasi» → «Сборка» is the production head's step
@@ -246,7 +285,7 @@ class OrderDetailSerializer(OrderSerializer):
             ),
             "next_status_label": (
                 uz.order_status(OrderStatus.next_status(obj.status))
-                if OrderStatus.next_status(obj.status)
+                if OrderStatus.next_status(obj.status) and not cancelled
                 else None
             ),
             "go_to_assembly": can_send_to_assembly(user) and obj.status == OrderStatus.WORKING,
@@ -288,6 +327,18 @@ class OrderCreateSerializer(LocationInputMixin, serializers.Serializer):
         if not attrs.get("metering") and not attrs.get("client_phone"):
             raise serializers.ValidationError({"client_phone": "Mijoz telefonini kiriting."})
         return attrs
+
+
+class OrderCancelSerializer(serializers.Serializer):
+    """POST orders/{id}/cancel/: why, and how much of the client's prepayment goes back
+    (in `currency`, 0 = nothing) out of which wallet (`member` = TelegramMember id)."""
+
+    reason = serializers.CharField(max_length=2000, trim_whitespace=True)
+    refund_amount = serializers.DecimalField(
+        max_digits=16, decimal_places=2, min_value=0, required=False, default=0
+    )
+    currency = serializers.ChoiceField(choices=["UZS", "USD"], required=False, default="UZS")
+    member = serializers.IntegerField(required=False, allow_null=True, default=None)
 
 
 class OrderUpdateSerializer(serializers.ModelSerializer):

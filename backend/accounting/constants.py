@@ -41,6 +41,9 @@ CAT_REFUND = "qaytim"
 # «💰 Foyda yechish» (stage 3): the boss takes profit out; booked only by
 # accounting/overhead.withdraw_profit (capped by the profit pool), excluded
 CAT_PROFIT = "foyda"
+# «💸 Mijozga qaytarildi»: the client's prepayment given back when the owner cancels an
+# order (order.services.cancel_order); excluded, booked only internally, locked
+CAT_CLIENT_REFUND = "mijozga_qaytarish"
 # «📦 Omborga xarid»: stock for the warehouse — out of the wallet, but a client's cost
 # only when given out of the warehouse (warehouse chiqim); never overhead
 CAT_STOCK = "omborga"

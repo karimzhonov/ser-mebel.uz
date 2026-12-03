@@ -462,6 +462,8 @@ def warnings(sheet: SalarySheet) -> list[str]:
                 + ", ".join(tracked)
                 + " — «Bonuslardan olish» bilan oling, ikki marta to'lanmasin."
             )
+    for ref in _sheet_cancelled_refs(sheet):
+        out.append(f"Bekor qilingan buyurtma: ID {ref} — bu qator to'lanmaydi, olib tashlang.")
     if sheet.kind == SheetKind.SBORKA and sheet.snapshot is None:
         names = [m.worker.name for m in members_of(sheet)]
         if len(names) > 1:
@@ -516,6 +518,7 @@ def _order_brief(info, rate: Decimal) -> dict:
         "currency": info.currency,
         "total_usd": str(total_usd) if total_usd is not None else None,
         "ready_date": info.ready_date.isoformat() if info.ready_date else None,
+        "cancelled": bool(info.order is not None and info.order.status == "cancelled"),
     }
 
 
@@ -796,6 +799,36 @@ def _bonus_rows(sheet: SalarySheet, raw) -> dict[int, OrderBonus]:
     return rows
 
 
+CANCELLED_LINE_MSG = "Bekor qilingan buyurtma oylikka yozilmaydi: ID "
+
+
+def cancelled_refs(refs) -> set[str]:
+    """Which of these order IDs belong to a cancelled order (nothing is paid on it)."""
+    from order.constants import OrderStatus
+    from order.models import Order
+
+    nums = [int(r) for r in {str(r) for r in refs if r} if r.isdigit()]
+    if not nums:
+        return set()
+    return {
+        str(n)
+        for n in Order.objects.filter(order_number__in=nums, status=OrderStatus.CANCELLED)
+        .values_list("order_number", flat=True)
+        .iterator()
+    }
+
+
+def _sheet_cancelled_refs(sheet: SalarySheet) -> list[str]:
+    """IDs on the sheet's pay lines (everything but «ushlanma») whose order is cancelled."""
+    refs = set(
+        sheet.lines.filter(section__in=KIND_SECTIONS[sheet.kind])
+        .exclude(section=LineSection.DEDUCTION)
+        .exclude(order_ref="")
+        .values_list("order_ref", flat=True)
+    )
+    return sorted(cancelled_refs(refs))
+
+
 def _clean_lines(kind: str, raw, sheet: SalarySheet) -> list[dict] | None:
     if raw is None:
         return None
@@ -876,6 +909,19 @@ def _clean_lines(kind: str, raw, sheet: SalarySheet) -> list[dict] | None:
     missing = sorted(refs - set(infos))
     if missing:
         raise ServiceError("Bunday buyurtma ID topilmadi: " + ", ".join(missing), "lines")
+    # owner's rule: work on a cancelled order is not paid; only a deduction («ushlanma»)
+    # may still mention it
+    dead = cancelled_refs(
+        {
+            r["order_ref"]
+            for r in out
+            if r["section"] != LineSection.DEDUCTION
+            and r.get("order_ref")
+            and "order_bonus" not in r
+        }
+    )
+    if dead:
+        raise ServiceError(CANCELLED_LINE_MSG + ", ".join(sorted(dead)), "lines")
     for r in out:
         if "order_bonus" in r:
             continue
@@ -960,6 +1006,9 @@ def _ready(sheet: SalarySheet) -> None:
         section__in=KIND_SECTIONS[sheet.kind]
     ).exists():
         raise ServiceError("Fiksa yozilmagan va bonus qatorlari yo'q.")
+    dead = _sheet_cancelled_refs(sheet)
+    if dead:
+        raise ServiceError(CANCELLED_LINE_MSG + ", ".join(dead) + " — qatorni olib tashlang.")
 
 
 def submit_sheet(sheet: SalarySheet, *, by=None) -> SalarySheet:

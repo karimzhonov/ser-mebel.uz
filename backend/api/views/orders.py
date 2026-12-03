@@ -22,7 +22,7 @@ from accounting.text import today as accounting_today
 from client.models import Client
 from core.exceptions import ServiceError
 from core.geo import UNSET
-from oauth.models import User
+from oauth.models import TelegramMember, User
 from order.assembly.constants import ASSEMBLY_MANAGER_PERMISSION
 from order.assembly.models import Assembly
 from order.assembly.services import (
@@ -38,6 +38,7 @@ from order.constants import (
     ORDER_CHANGE_STATUS_PERMISSION,
     ORDER_VIEW_PRICE_PERMISSION,
     OrderStatus,
+    not_cancelled,
 )
 from order.detailing.models import Detailing
 from order.detailing.services import mark_detailing_done, set_detailing_due, set_service_out
@@ -67,9 +68,14 @@ from order.rover.services import (
 from order.services import (
     DETAILING_SEND_MSG,
     advance_order_status,
+    can_cancel_order,
     can_send_to_assembly,
     can_send_to_detailing,
+    cancel_order,
+    cancel_preview,
     create_order,
+    ensure_not_cancelled,
+    restore_order,
     send_order_to_assembly,
     send_order_to_detailing,
     set_order_location,
@@ -88,6 +94,7 @@ from ..serializers.orders import (
     DetailingServiceOutSerializer,
     DetailingSerializer,
     FactorySerializer,
+    OrderCancelSerializer,
     OrderCreateSerializer,
     OrderDetailSerializer,
     OrderSerializer,
@@ -105,6 +112,27 @@ from ..serializers.orders import (
     RoverSerializer,
 )
 from ..utils import apply_period, csv_values, int_param, timeseries, warning_filter
+
+
+def _f(v) -> float:
+    return round(float(v or 0), 2)
+
+
+def _cancel_categories(cats: dict) -> list[dict]:
+    """The order's costs by category for the cancel dialog: [{code, name, emoji, amount}]."""
+    from accounting.constants import WAREHOUSE_CAT, WAREHOUSE_CAT_EMOJI, WAREHOUSE_CAT_NAME
+    from accounting.models import FinanceCategory
+
+    names = {c.code: c for c in FinanceCategory.objects.filter(code__in=list(cats))}
+    out = []
+    for code, v in sorted(cats.items(), key=lambda kv: -kv[1]):
+        c = names.get(code)
+        if code == WAREHOUSE_CAT:
+            name, emoji = WAREHOUSE_CAT_NAME, WAREHOUSE_CAT_EMOJI
+        else:
+            name, emoji = (c.name, c.emoji) if c else (code, "")
+        out.append({"code": code, "name": name, "emoji": emoji, "amount": _f(v)})
+    return out
 
 
 def _bool_param(value):
@@ -259,6 +287,7 @@ class OrderViewSet(viewsets.ModelViewSet):
 
     def update(self, request, *args, **kwargs):
         order = self.get_object()
+        ensure_not_cancelled(order)
         data = request.data.copy() if hasattr(request.data, "copy") else dict(request.data)
         if not can_view_price(request):
             for field in ("price", "lost_money", "discount"):
@@ -336,6 +365,76 @@ class OrderViewSet(viewsets.ModelViewSet):
         response.data["assembly_id"] = assembly.pk
         return response
 
+    @action(detail=True, methods=["get"], url_path="cancel-preview")
+    def cancel_preview(self, request, pk=None):
+        """What the «Bekor qilish» dialog shows (owner only)."""
+        if not can_cancel_order(request.user):
+            raise PermissionDenied("Buyurtmani faqat rahbar bekor qiladi")
+        info = cancel_preview(self.get_object())
+        sug = info["suggestion"]
+        return Response(
+            {
+                "cancellable": info["cancellable"],
+                "reason_blocked": info["reason_blocked"],
+                "paid": _f(sug["paid"]),
+                "currency": sug["currency"],
+                "paid_uzs": _f(sug["paid_uzs"]),
+                "collected": _f(sug["collected"]),
+                "spent": _f(sug["spent"]),
+                "debt_unpaid": _f(sug["debt_unpaid"]),
+                "payroll": _f(sug["payroll"]),
+                "warehouse": _f(sug["warehouse"]),
+                "suggested": _f(sug["suggested"]),
+                "by_category": _cancel_categories(sug["by_category"]),
+                "wallets": [
+                    {"id": w["id"], "name": w["name"], "balance": _f(w["balance"])}
+                    for w in info["wallets"]
+                ],
+                "pending_advance": (
+                    None
+                    if info["pending_advance"] is None
+                    else {
+                        "amount": _f(info["pending_advance"]["amount"]),
+                        "currency": info["pending_advance"]["currency"],
+                    }
+                ),
+                "sheets": info["sheets"],
+            }
+        )
+
+    @action(detail=True, methods=["post"], serializer_class=OrderCancelSerializer)
+    def cancel(self, request, pk=None):
+        """Cancel the order (owner only): {reason, refund_amount?, currency?, member?}."""
+        if not can_cancel_order(request.user):
+            raise PermissionDenied("Buyurtmani faqat rahbar bekor qiladi")
+        order = self.get_object()
+        body = OrderCancelSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        d = body.validated_data
+        member = None
+        if d["member"] is not None:
+            member = TelegramMember.objects.filter(pk=d["member"]).first()
+            if member is None:
+                raise ServiceError("Hamyon topilmadi", "member")
+        cancel_order(
+            order,
+            by=request.user,
+            reason=d["reason"],
+            refund_amount=d["refund_amount"],
+            currency=d["currency"],
+            member=member,
+        )
+        return self._detail(order)
+
+    @action(detail=True, methods=["post"])
+    def restore(self, request, pk=None):
+        """Bring a cancelled order back to the status it was cancelled from (owner only)."""
+        if not can_cancel_order(request.user):
+            raise PermissionDenied("Buyurtmani faqat rahbar tiklaydi")
+        order = self.get_object()
+        restore_order(order, by=request.user)
+        return self._detail(order)
+
     @action(detail=True, methods=["get"])
     def history(self, request, pk=None):
         exclude = () if can_view_price(request) else ("price", "lost_money", "discount")
@@ -411,8 +510,11 @@ class _ProductionViewSet(
     http_method_names = ["get", "post", "patch", "head", "options"]
     done_fields = ("done",)
 
-    def filter_common(self, qs):
+    def filter_common(self, qs, path="order__"):
         params = self.request.query_params
+        if params.get("cancelled") != "1":
+            # work on a cancelled order is out of every list (owner's rule)
+            qs = qs.filter(not_cancelled(path))
         for field in self.done_fields:
             value = _bool_param(params.get(field))
             if value is not None:
@@ -445,6 +547,7 @@ class DetailingViewSet(_ProductionViewSet):
 
     def update(self, request, *args, **kwargs):
         kwargs["partial"] = True
+        ensure_not_cancelled(self.get_object().order)
         # Saving runs the Detailing post_save cascade (Assembly/Painter/Rover squares).
         with transaction.atomic():
             super().update(request, *args, **kwargs)
@@ -747,6 +850,8 @@ class PainterViewSet(_ProductionViewSet):
                 )
             )
             qs = qs.filter(~open_own if done else open_own)
+            if self.request.query_params.get("cancelled") != "1":
+                qs = qs.filter(not_cancelled())
             return apply_period(qs, "created_at", self.request.query_params)
         return super().filter_common(qs)
 

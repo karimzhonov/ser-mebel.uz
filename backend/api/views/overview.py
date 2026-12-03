@@ -26,7 +26,7 @@ from oauth.constants import PRODUCTION_HEAD_PERMISSION
 from order.assembly.constants import ASSEMBLY_MANAGER_PERMISSION
 from order.assembly.models import Assembly
 from order.assembly.services import ready_for_assembly
-from order.constants import ORDER_VIEW_PRICE_PERMISSION, OrderStatus
+from order.constants import ORDER_VIEW_PRICE_PERMISSION, OrderStatus, not_cancelled
 from order.detailing.models import Detailing
 from order.models import Order
 from order.painter.models import Painter, PainterPart
@@ -429,25 +429,29 @@ class OverviewView(APIView):
             stage(
                 "detailing",
                 "Detalirovka",
-                Detailing.objects.filter(done=False),
+                Detailing.objects.filter(done=False).filter(not_cancelled()),
                 "/production/detailing",
             )
         if user.has_perm("rover.view_rover"):
             stage(
                 "rover",
                 "Rover",
-                Rover.objects.filter(done=False, released_at__isnull=False),
+                Rover.objects.filter(done=False, released_at__isnull=False).filter(not_cancelled()),
                 "/production/rover",
             )
         if user.has_perm("painter.view_painter"):
             if manager:
-                painters = ready_for_painter(Painter.objects.filter(done=False))
+                painters = ready_for_painter(Painter.objects.filter(done=False)).filter(
+                    not_cancelled()
+                )
             else:  # a molyar counts their own open parts (and those m²)
-                painters = ready_parts(PainterPart.objects.filter(done=False, type__user=user))
+                painters = ready_parts(
+                    PainterPart.objects.filter(done=False, type__user=user)
+                ).filter(not_cancelled("painter__order__"))
             stage("painter", "Molyar", painters, "/production/painter")
         workload = None
         if user.has_perm("assembly.view_assembly"):
-            assemblies = ready_for_assembly(Assembly.objects.all())
+            assemblies = ready_for_assembly(Assembly.objects.all()).filter(not_cancelled())
             if not manager:
                 assemblies = assemblies.filter(user=user)
             stage(
@@ -467,6 +471,7 @@ class OverviewView(APIView):
                     ready_for_assembly(
                         Assembly.objects.filter(installing_done=False, finished_at__isnull=True)
                     )
+                    .filter(not_cancelled())
                     .order_by()
                     .values("user")
                     .annotate(count=Count("pk"), square=Sum("square"))

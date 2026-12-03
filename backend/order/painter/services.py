@@ -26,6 +26,8 @@ from accounting.text import now, today
 from core.exceptions import ServiceConflict, ServiceError, ServiceForbidden
 from oauth.constants import PRODUCTION_HEAD_PERMISSION
 
+from ..constants import OrderStatus, not_cancelled
+from ..services import ensure_not_cancelled
 from . import events
 
 logger = logging.getLogger(__name__)
@@ -252,6 +254,7 @@ def _apply_parts(painter, rows, by):
     rows = _clean_rows(rows)
     with transaction.atomic():
         locked = _lock(painter.pk)
+        ensure_not_cancelled(locked.order)
         if locked.done:
             raise ServiceConflict("Molyar ishi bajarilgan")
         _ensure_rover_finished(locked)
@@ -389,6 +392,7 @@ def assign_whole_job(painter, painter_type, *, by=None, keep_started=False):
         raise ServiceError("Bu turga molyar biriktirilmagan — avval molyarni tanlang")
     with transaction.atomic():
         locked = _lock(painter.pk)
+        ensure_not_cancelled(locked.order)
         if locked.done:
             raise ServiceConflict("Molyar ishi bajarilgan")
         parts = _lock_parts(locked)
@@ -413,7 +417,11 @@ def activate_parts(painter):
     Idempotent."""
     with transaction.atomic():
         locked = _lock(painter.pk)
-        if locked.done or waiting_for_rover(locked):
+        if (
+            locked.done
+            or locked.order.status == OrderStatus.CANCELLED
+            or waiting_for_rover(locked)
+        ):
             return _fresh(locked.pk)
         parts = _lock_parts(locked)
         started = []
@@ -474,6 +482,7 @@ def mark_part_done(part, *, by, note):
     note = note.strip() if isinstance(note, str) else ""
     with transaction.atomic():
         locked = _lock(part.painter_id)
+        ensure_not_cancelled(locked.order)
         parts = _lock_parts(locked)
         cur = next((x for x in parts if x.pk == part.pk), None)
         if cur is None:
@@ -554,6 +563,7 @@ def set_part_due(part, *, by, due_date=None, days=None):
     due_date = _validate_due(due_date, days)
     with transaction.atomic():
         locked = _lock(part.painter_id)
+        ensure_not_cancelled(locked.order)
         parts = _lock_parts(locked)
         cur = next((x for x in parts if x.pk == part.pk), None)
         if cur is None:
@@ -595,7 +605,7 @@ def auto_set_painter_dues(at) -> int:
         due_date__isnull=True,
         started_at__lte=at - timedelta(days=1),
         started_at__gte=at - timedelta(days=3),
-    )
+    ).filter(not_cancelled("painter__order__"))
     days = int(config.PAINTER_AUTO_DUE_DAYS)
     count = 0
     for pk, painter_id in list(base.order_by("pk").values_list("pk", "painter_id")[:200]):
@@ -626,7 +636,9 @@ def due_painter_reminders(at) -> dict:
     if at.hour < int(config.PAINTER_REMIND_HOUR):
         return out
     d = at.date()
-    base = ready_parts(PainterPart.objects.filter(done=False, due_date__isnull=False))
+    base = ready_parts(PainterPart.objects.filter(done=False, due_date__isnull=False)).filter(
+        not_cancelled("painter__order__")
+    )
     base = base.select_related(
         "painter__order__client", "type__user", "due_set_by", "done_by"
     ).order_by("due_date", "pk")

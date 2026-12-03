@@ -8,6 +8,7 @@ from django.utils import timezone
 from core.exceptions import ServiceError
 
 from ..constants import OrderStatus
+from ..services import ensure_not_cancelled
 
 
 def clean_service_out(service_out_at):
@@ -74,13 +75,19 @@ def mark_detailing_done(detailing, *, services):
     parts and when each one gives them back (half Timber, half Eman is fine)."""
     if detailing.done:
         raise ServiceError("Detalirovka allaqachon bajarilgan")
+    ensure_not_cancelled(detailing.order)
     rows = clean_services(services)
     with transaction.atomic():
+        # the order row is the lock the owner's cancel takes too: a cancelled order must
+        # never be moved on to «Заказ на сырье»
+        order = type(detailing.order).objects.select_for_update().get(pk=detailing.order_id)
+        ensure_not_cancelled(order)
         detailing.done = True
         _save_services(detailing, rows)
         detailing.save(update_fields=["done", "service_out_at"])
-        detailing.order.status = OrderStatus.WORKING
-        detailing.order.save(update_fields=["status"])
+        order.status = OrderStatus.WORKING
+        order.save(update_fields=["status"])
+        detailing.order.status = order.status
     return detailing
 
 
@@ -99,6 +106,7 @@ def set_detailing_due(detailing, *, due_at):
     """Move the deadline of a detailing that is not done yet."""
     if detailing.done:
         raise ServiceError("Detalirovka bajarilgan — muddatni o'zgartirib bo'lmaydi")
+    ensure_not_cancelled(detailing.order)
     detailing.due_at = clean_detailing_due(due_at)
     detailing.save(update_fields=["due_at"])
     from .events import detailing_task
@@ -124,6 +132,7 @@ def set_service_out(detailing, *, services):
     («Заказ на сырье»)."""
     if not detailing.done:
         raise ServiceError("Avval detalirovkani bajaring")
+    ensure_not_cancelled(detailing.order)
     if detailing.order.status != OrderStatus.WORKING:
         raise ServiceError("Buyurtma «Заказ на сырье» bosqichida emas")
     keep = dict(detailing.services.values_list("place", "out_at"))

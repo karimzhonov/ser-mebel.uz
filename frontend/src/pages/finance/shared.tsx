@@ -33,6 +33,10 @@ export function inCur(v: number | string | null | undefined, cur: string) {
   return cur === "USD" ? usd(v) : som(v);
 }
 
+/** Booked only by the system: «Foyda yechish» (Foyda page) and «Mijozga qaytarildi»
+ * (order «Bekor qilish»); the backend refuses them on a hand-made operation. */
+export const SYSTEM_CATS = ["foyda", "mijozga_qaytarish"];
+
 export function useFinMe() {
   return useGet<FinMe>("/finance/me/");
 }
@@ -191,7 +195,10 @@ export function OperationModal({
     () =>
       (cats ?? []).filter(
         (c) =>
-          (c.is_active && (c.kind === f.kind || (c.kind === "internal" && !!op)) && (!c.members?.length || c.members.includes(Number(f.member)))) ||
+          (c.is_active &&
+            !SYSTEM_CATS.includes(c.code) &&
+            (c.kind === f.kind || (c.kind === "internal" && !!op)) &&
+            (!c.members?.length || c.members.includes(Number(f.member)))) ||
           c.code === op?.category_detail.code,
       ),
     [cats, f.kind, op, f.member],

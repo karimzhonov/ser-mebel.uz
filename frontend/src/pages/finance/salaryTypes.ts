@@ -194,6 +194,8 @@ export interface OrderBrief {
   currency: "UZS" | "USD";
   total_usd: string | null;
   ready_date: string | null;
+  /** the order is cancelled: nothing is paid on it (only «ushlanma» may mention it) */
+  cancelled?: boolean;
 }
 
 export interface LineCalc {

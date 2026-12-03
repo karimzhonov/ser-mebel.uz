@@ -3,12 +3,14 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import {
   AlertTriangle,
   ArrowRight,
+  Ban,
   BookOpen,
   Calculator,
   CheckCircle2,
   Clock,
   Hammer,
   Pencil,
+  RotateCcw,
   Wallet,
 } from "lucide-react";
 import { api, fieldErrors } from "@/api/client";
@@ -20,11 +22,14 @@ import type {
   Metering,
   Money,
   Order,
+  OrderCancellation,
   OrderDetail,
   StatusStats,
 } from "@/api/types";
 import { useAuth } from "@/auth/AuthContext";
 import { OrderFinance } from "@/pages/finance/Wallets";
+import { som, usd } from "@/pages/finance/shared";
+import { CANCEL_INVALIDATE, CancelOrderModal } from "@/pages/orders/CancelOrderModal";
 import {
   AddressLink,
   BackLink,
@@ -242,6 +247,8 @@ export function OrderDetailPage() {
   const [confirm, setConfirm] = useState<null | "next-status" | "go-to-assembly">(null);
   const [sendDetailing, setSendDetailing] = useState(false);
   const [moveDetailingDue, setMoveDetailingDue] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [restoring, setRestoring] = useState(false);
 
   const inv = ["orders", "dashboard", "detailings", "assemblies", "meterings"];
   const run = useAction(
@@ -255,6 +262,12 @@ export function OrderDetailPage() {
       },
     },
   );
+
+  const restore = useAction(() => api.post(`/orders/${id}/restore/`).then((r) => r.data), {
+    success: "Buyurtma tiklandi",
+    invalidate: CANCEL_INVALIDATE,
+    onSuccess: () => setRestoring(false),
+  });
 
   if (isLoading || !o) return <PageLoader />;
   const a = o.actions;
@@ -313,11 +326,21 @@ export function OrderDetailPage() {
                 {a.next_status_label}
               </Button>
             )}
+            {a.restore && (
+              <Button variant="outline" icon={<RotateCcw className="h-4 w-4" />} onClick={() => setRestoring(true)}>
+                Tiklash
+              </Button>
+            )}
+            {a.cancel && (
+              <Button variant="danger" icon={<Ban className="h-4 w-4" />} onClick={() => setCancelling(true)}>
+                Bekor qilish
+              </Button>
+            )}
           </>
         }
       />
 
-      <ProgressBar status={o.status} />
+      {o.status === "cancelled" ? <CancelledCard c={o.cancellation} /> : <ProgressBar status={o.status} />}
 
       <Segmented
         className="mb-4"
@@ -342,7 +365,7 @@ export function OrderDetailPage() {
                   "Manzil",
                   <span className="inline-flex items-start gap-1">
                     <AddressLink address={o.address} link={o.address_link} mapUrl={o.map_url} lat={o.lat} lon={o.lon} />
-                    {can("order.change_order") && (
+                    {can("order.change_order") && o.status !== "cancelled" && (
                       <IconButton label="Manzil va lokatsiyani o'zgartirish" className="-my-2 h-8 w-8" onClick={() => setEditLocation(true)}>
                         <Pencil className="h-3.5 w-3.5" />
                       </IconButton>
@@ -491,6 +514,16 @@ export function OrderDetailPage() {
       {moveDetailingDue && p.detailing && (
         <DetailingDueModal orderId={o.id} detailingId={p.detailing.id} dueAt={p.detailing.due_at} onClose={() => setMoveDetailingDue(false)} />
       )}
+      {cancelling && <CancelOrderModal order={o} onClose={() => setCancelling(false)} />}
+      <Confirm
+        open={restoring}
+        onClose={() => setRestoring(false)}
+        title="Buyurtma tiklansinmi?"
+        text={`Buyurtma «${o.cancellation?.from_status_label ?? "oldingi"}» holatiga qaytadi. Mijozga qaytarilgan pul qaytarilmaydi — buyurtmada qarz sifatida ko'rinadi.`}
+        confirmLabel="Tiklash"
+        loading={restore.isPending}
+        onConfirm={() => restore.mutate()}
+      />
       <Confirm
         open={!!confirm}
         onClose={() => setConfirm(null)}
@@ -499,6 +532,42 @@ export function OrderDetailPage() {
         loading={run.isPending}
         onConfirm={() => confirm && run.mutate(confirm)}
       />
+    </div>
+  );
+}
+
+/** Shown instead of the progress bar while the order is cancelled. */
+function CancelledCard({ c }: { c?: OrderCancellation | null }) {
+  // missing without view_order_price
+  const refund = c?.refund_amount;
+  return (
+    <div className="mb-5 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm dark:border-rose-500/30 dark:bg-rose-500/10">
+      <div className="flex flex-wrap items-center gap-2 font-semibold text-rose-700 dark:text-rose-300">
+        <Ban className="h-4 w-4" /> Bekor qilingan
+        {c && (
+          <span className="font-normal text-rose-700/80 dark:text-rose-300/80">
+            · {dateTime(c.cancelled_at)}
+            {c.cancelled_by && ` · ${c.cancelled_by.name}`}
+            {` · «${c.from_status_label}» holatidan`}
+          </span>
+        )}
+      </div>
+      {c && c.reason && <p className="mt-2 whitespace-pre-wrap text-slate-700 dark:text-slate-200">{c.reason}</p>}
+      {c && refund != null && (
+        <p className="mt-2 text-slate-700 dark:text-slate-200">
+          {refund > 0 ? (
+            <>
+              Mijozga qaytarildi:{" "}
+              <b className="tabular-nums">
+                {c.refund_currency === "USD" && c.refund_orig != null ? `${usd(c.refund_orig)} (≈ ${som(refund)})` : som(refund)}
+              </b>
+              {c.refund_operation_number != null && <span className="muted"> · operatsiya #{c.refund_operation_number}</span>}
+            </>
+          ) : (
+            <span className="muted">Mijozga pul qaytarilmadi</span>
+          )}
+        </p>
+      )}
     </div>
   );
 }

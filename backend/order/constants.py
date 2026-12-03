@@ -19,6 +19,19 @@ class OrderStatus(TextChoices):
     ASSEMBLY = "assembly", _("Сборка")
     INSTALLING = "installing", _("Установка")
     DONE = "done", _("Готов")
+    CANCELLED = "cancelled", _("Отменён")
+
+    @classmethod
+    def cancellable_statuses(cls):
+        """Statuses an order may be cancelled from (a finished one is not)."""
+        return [
+            cls.WAITING,
+            cls.CREATED,
+            cls.DETAILING,
+            cls.WORKING,
+            cls.ASSEMBLY,
+            cls.INSTALLING,
+        ]
 
     @classmethod
     def permission(cls, status):
@@ -30,6 +43,7 @@ class OrderStatus(TextChoices):
             OrderStatus.ASSEMBLY: "assembly.view_assembly",
             OrderStatus.INSTALLING: "assembly.view_assembly",
             OrderStatus.DONE: "order.view_order",
+            OrderStatus.CANCELLED: "order.view_order",
         }[status]
 
     @classmethod
@@ -50,6 +64,7 @@ class OrderStatus(TextChoices):
             OrderStatus.ASSEMBLY: "warning",
             OrderStatus.INSTALLING: "warning",
             OrderStatus.DONE: "success",
+            OrderStatus.CANCELLED: "danger",
         }[status]
 
     @classmethod
@@ -62,6 +77,7 @@ class OrderStatus(TextChoices):
             OrderStatus.ASSEMBLY: "bolt",
             OrderStatus.INSTALLING: "build",
             OrderStatus.DONE: "check",
+            OrderStatus.CANCELLED: "cancel",
         }[status]
 
     @classmethod
@@ -91,3 +107,14 @@ class OrderStatus(TextChoices):
             return order[idx - 1] if idx > 0 else None
         except (ValueError, IndexError):
             return None
+
+
+CANCELLABLE = OrderStatus.cancellable_statuses()
+
+
+def not_cancelled(prefix: str = "order__"):
+    """Q that drops the rows of a cancelled order (prefix = path to the Order, "" for
+    Order itself)."""
+    from django.db.models import Q
+
+    return ~Q(**{f"{prefix}status": OrderStatus.CANCELLED})

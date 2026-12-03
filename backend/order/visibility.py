@@ -73,6 +73,7 @@ def design_folder_access(user, folder):
     from django.db.models import Q
     from filer.models import Folder
 
+    from order.constants import not_cancelled
     from order.detailing.models import Detailing
     from order.models import Order
     from order.painter.models import Painter
@@ -107,9 +108,9 @@ def design_folder_access(user, folder):
             allowed |= Q(order__rover__isnull=False)
         if is_painter:
             allowed |= Q(
-                order__in=ready_for_painter(Painter.objects.filter(parts__type__user=user)).values(
-                    "order_id"
-                )
+                order__in=ready_for_painter(Painter.objects.filter(parts__type__user=user))
+                .filter(not_cancelled())  # a cancelled order's files are closed to molyars
+                .values("order_id")
             )
         hits = set(
             Detailing.objects.filter(folder_id__in=[n.pk for n in chain])
@@ -121,7 +122,7 @@ def design_folder_access(user, folder):
         return node
     jobs = ready_for_painter(
         Painter.objects.filter(order__in=owner, parts__type__user=user).distinct()
-    )
+    ).filter(not_cancelled())
     if jobs.exists():
         return node
     return None

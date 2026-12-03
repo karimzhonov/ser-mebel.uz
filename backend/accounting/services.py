@@ -37,6 +37,7 @@ from .constants import (
     ARCHIVE_DAYS,
     BONUS_TIERS,
     CAT_ADVANCE,
+    CAT_CLIENT_REFUND,
     CAT_FROM_BOSS,
     CAT_FUEL,
     CAT_PROFIT,
@@ -292,6 +293,8 @@ def _done_dates(order_ids) -> dict[int, date]:
 
 
 def _bucket(order: Order, ready: date | None) -> str:
+    if order.status == OrderStatus.CANCELLED:
+        return "tugadi"
     if order.status == OrderStatus.DONE:
         if ready and days_between(ready, today()) <= int(config.FIN_READY_DAYS or 30):
             return "yakun"
@@ -401,6 +404,9 @@ def open_orders(buckets: list[str]) -> list[OrderInfo]:
         statuses.append(OrderStatus.WAITING)
     if want_done:
         statuses.append(OrderStatus.DONE)
+    if "tugadi" in buckets:
+        # a cancelled order is «tugadi» too (a «yakun»-only list never holds it)
+        statuses.append(OrderStatus.CANCELLED)
     orders = list(qs.filter(status__in=statuses).order_by("-order_number"))
     done_ids = [o.id for o in orders if o.status == OrderStatus.DONE]
     ready = _done_dates(done_ids)
@@ -529,8 +535,15 @@ def order_stats(ref: str) -> dict:
 
     # + company cars (FinanceCar.is_overhead): overhead, shared by every order (stage 3)
     car_ids = car_money_op_ids([ref]) | car_op_ids([ref])
+    st["refunded"] = ZERO
     for t in rows:
         if t.id in car_ids:
+            continue
+        if t.category.code == CAT_CLIENT_REFUND:
+            # the client's money given back on a cancelled order: it lowers what was
+            # collected, it is not a cost of the order
+            st["refunded"] += t.amount
+            st["collected"] -= t.amount
             continue
         # a transfer carries the order ref (handing a client's money to the boss) but
         # moves cash between wallets — it is not money spent on the order
@@ -586,7 +599,10 @@ def order_stats_bulk(refs) -> dict[str, dict]:
     )
     for r in rows:
         st = out.setdefault(r["order_ref"], {"spent": ZERO, "collected": ZERO, "cats": {}})
-        if r["kind"] == OpKind.EXPENSE and r["category__kind"] != CategoryKind.INTERNAL:
+        if r["category__code"] == CAT_CLIENT_REFUND:
+            st["refunded"] = st.get("refunded", ZERO) + r["total"]
+            st["collected"] -= r["total"]
+        elif r["kind"] == OpKind.EXPENSE and r["category__kind"] != CategoryKind.INTERNAL:
             st["spent"] += r["total"]
             st["cats"][r["category__code"]] = st["cats"].get(r["category__code"], ZERO) + r["total"]
         elif r["kind"] == OpKind.INCOME and r["category__code"] == CAT_REFUND:
@@ -612,6 +628,7 @@ def order_stats_bulk(refs) -> dict[str, dict]:
             st["cats"][code] = st["cats"].get(code, ZERO) + v
     for st in out.values():
         st.setdefault("warehouse", st["cats"].get(WAREHOUSE_CAT, ZERO))
+        st.setdefault("refunded", ZERO)
     return out
 
 
@@ -680,6 +697,12 @@ def _next_number(model) -> int:
     return (model.objects.aggregate(m=Max("number"))["m"] or 0) + 1
 
 
+CLIENT_REFUND_LOCKED_MSG = (
+    "Mijozga qaytarilgan pul buyurtmani bekor qilishda yoziladi — o'chirib bo'lmaydi"
+)
+CLIENT_REFUND_CREATE_MSG = "Mijozga qaytarish faqat buyurtmani bekor qilishda yoziladi"
+
+
 def create_operation(
     *,
     member: TelegramMember,
@@ -731,6 +754,9 @@ def create_operation(
     if cat.code == CAT_PROFIT and not internal:
         # capped by the profit pool and locked there — never a plain booking
         raise ServiceError("Foyda faqat saytdagi «Foyda» sahifasidan yechiladi.")
+    if cat.code == CAT_CLIENT_REFUND and not internal:
+        # booked only by book_client_refund when the owner cancels an order
+        raise ServiceError(CLIENT_REFUND_CREATE_MSG)
     if not internal:
         _check_category_allowed(cat, actor_admin)
         _check_date_allowed(on_date, actor_admin)
@@ -958,7 +984,38 @@ def update_operation(
             raise ServiceError(
                 "«Foyda yechish»ni o'zgartirib bo'lmaydi — o'chirib, «Foyda» sahifasidan qaytadan yeching."
             )
+        if op.category.code == CAT_CLIENT_REFUND:
+            moved = "member" in data and getattr(data["member"], "pk", data["member"]) != (
+                op.member_id
+            )
+            money_changed = (
+                ("amount" in data and q2(data["amount"]) != op.amount)
+                or ("currency" in data and data["currency"] != op.currency)
+                or ("kind" in data and data["kind"] != op.kind)
+                or (
+                    "orig_amount" in data
+                    and data["orig_amount"] not in (None, "")
+                    and (op.orig_amount is None or q2(data["orig_amount"]) != q2(op.orig_amount))
+                )
+                or (
+                    "rate" in data
+                    and data["rate"] not in (None, "")
+                    and (op.rate is None or D(data["rate"]) != D(op.rate))
+                )
+            )
+            if (
+                moved
+                or money_changed
+                or data.get("category_code", CAT_CLIENT_REFUND) != CAT_CLIENT_REFUND
+                or ("order_ref" in data and _resolve_order(data["order_ref"])[0] != op.order_ref)
+            ):
+                raise ServiceError(
+                    "Mijozga qaytarilgan pulning summasi, hamyoni, kategoriyasi va buyurtmasi "
+                    "o'zgarmaydi — faqat izoh va chek."
+                )
         if "category_code" in data and data["category_code"] != op.category.code:
+            if data["category_code"] == CAT_CLIENT_REFUND:
+                raise ServiceError(CLIENT_REFUND_CREATE_MSG)
             if data["category_code"] == CAT_PROFIT:
                 raise ServiceError("Foyda faqat saytdagi «Foyda» sahifasidan yechiladi.")
             if CAT_FROM_BOSS in (data["category_code"], op.category.code):
@@ -1056,6 +1113,8 @@ def can_delete(member: TelegramMember | None, op: Operation | None) -> bool:
 
 def delete_operation(op: Operation, *, by_user=None, by_member=None) -> list[Operation]:
     """Soft delete; a transfer is deleted on both sides. Returns what was deleted."""
+    if op.category.code == CAT_CLIENT_REFUND:
+        raise ServiceError(CLIENT_REFUND_LOCKED_MSG)
     with transaction.atomic():
         deleted = []
         for t in [op, _pair_of(op)]:
@@ -1072,6 +1131,8 @@ def delete_operation(op: Operation, *, by_user=None, by_member=None) -> list[Ope
 
 
 def restore_operation(op: Operation, *, by_user=None, by_member=None) -> Operation:
+    if op.category.code == CAT_CLIENT_REFUND:
+        raise ServiceError(CLIENT_REFUND_LOCKED_MSG)
     if op.handover == "deleted":
         raise ServiceError(
             "Bu yozuvni rahbar «alohida kiritganman» deb o'chirgan — tiklansa pul ikki marta hisoblanadi."
@@ -1209,10 +1270,17 @@ def summary(start: date | None, end: date | None, member: TelegramMember | None 
     def is_income(t):
         return is_company_income(t, scope_all) and not is_refund(t)
 
+    def is_client_refund(t):
+        # the client's prepayment given back on a cancelled order: the company took the
+        # money as income, so company-wide it lowers the income; inside one wallet it is a
+        # plain expense (is_company_expense)
+        return scope_all and t.kind == OpKind.EXPENSE and t.category.code == CAT_CLIENT_REFUND
+
+    client_refund = sum((t.amount for t in rows if is_client_refund(t)), ZERO)
     refund = sum((t.amount for t in rows if is_refund(t)), ZERO)
     # a refund lowers what was spent instead of counting as income
     exp = sum((t.amount for t in rows if is_company_expense(t, scope_all)), ZERO) - refund
-    inc = sum((t.amount for t in rows if is_income(t)), ZERO)
+    inc = sum((t.amount for t in rows if is_income(t)), ZERO) - client_refund
 
     def group(pred, sign=1):
         g: dict[str, dict] = {}
@@ -1269,7 +1337,8 @@ def summary(start: date | None, end: date | None, member: TelegramMember | None 
         "refund": refund,
         "expense_by_category": group(lambda t: is_company_expense(t, scope_all))
         + group(is_refund, sign=-1),
-        "income_by_category": group(is_income),
+        "income_by_category": group(is_income) + group(is_client_refund, sign=-1),
+        "client_refund": client_refund,
         "salary_by_worker": sorted(salary.items(), key=lambda kv: -kv[1]),
         "count": len(rows),
     }
@@ -1663,6 +1732,125 @@ def _add_to_order_paid(ref: str, m: dict, full: bool = False) -> bool:
         paid = total if full else min(paid, total)
     Order.objects.filter(pk=order.pk).update(lost_money=Money(q2(paid), cur))
     return True
+
+
+def _order_cur(order: Order) -> str:
+    """The currency the order's money is kept in (price, else the paid sum, else so'm)."""
+    if order.price:
+        return str(order.price.currency)
+    if order.lost_money is not None:
+        return str(order.lost_money.currency)
+    return "UZS"
+
+
+def _paid_in_order_cur(order: Order, rate: Decimal | None = None) -> Decimal:
+    """What the client has paid, in the order's currency (Order.lost_money converted;
+    with no site figure, the advances/rests booked for the ID)."""
+    cur = _order_cur(order)
+    rate = rate or usd_rate() or D(1)
+    if order.lost_money is not None:
+        old = D(order.lost_money.amount)
+        if str(order.lost_money.currency) == cur:
+            return q2(old)
+        return q2(old * rate if cur == "UZS" else old / rate)
+    ref = str(order.order_number or "")
+    got = ZERO
+    if ref:
+        got = sum(
+            (
+                t.amount
+                for t in Operation.objects.filter(
+                    order_ref=ref,
+                    kind=OpKind.INCOME,
+                    is_deleted=False,
+                    category__code__in=[CAT_ADVANCE, CAT_REST],
+                )
+            ),
+            ZERO,
+        )
+    return q2(got / rate if cur == "USD" else got)
+
+
+def _sub_from_order_paid(order: Order, m: dict, rate: Decimal | None = None) -> None:
+    """Inverse of _add_to_order_paid: the refunded money lowers Order.lost_money, in the
+    order's currency, never below 0. The caller holds the row lock."""
+    from djmoney.money import Money
+
+    cur = _order_cur(order)
+    rate = rate or usd_rate() or D(1)
+    if cur == "USD":
+        if m["cur"] == "USD" and m.get("orig") is not None:
+            sub = D(m["orig"])
+        else:
+            sub = D(m["amount"]) / rate
+    else:
+        sub = D(m["amount"])
+    new = q2(max(ZERO, _paid_in_order_cur(order, rate) - sub))
+    Order.objects.filter(pk=order.pk).update(lost_money=Money(new, cur))
+    order.lost_money = Money(new, cur)
+
+
+def client_refund_suggestion(order: Order, rate: Decimal | None = None) -> dict:
+    """What the owner can give back to the client of an order he cancels: the prepayment
+    minus what the order already cost (wallet expenses, warehouse issues, approved salary
+    sheets, unpaid debt shares). Never below 0. All money in so'm except `paid`."""
+    ref = str(order.order_number or "")
+    cur = _order_cur(order)
+    rate = rate or usd_rate() or D(1)
+    paid = _paid_in_order_cur(order, rate)
+    paid_uzs = q2(paid * rate if cur == "USD" else paid)
+    st = order_stats(ref) if ref else {"spent": ZERO, "collected": ZERO, "cats": {}}
+    spent = max(ZERO, st["spent"])
+    return {
+        "paid": paid,
+        "currency": cur,
+        "paid_uzs": paid_uzs,
+        "collected": st["collected"],
+        "spent": spent,
+        "by_category": dict(st["cats"]),
+        "debt_unpaid": st.get("debt", ZERO),
+        "payroll": st.get("payroll", ZERO),
+        "warehouse": st.get("warehouse", ZERO),
+        "suggested": q2(max(ZERO, paid_uzs - spent)),
+    }
+
+
+def book_client_refund(
+    order: Order,
+    *,
+    member: TelegramMember,
+    m: dict,
+    site_user: User | None = None,
+    comment: str = "",
+    rate: Decimal | None = None,
+) -> Operation:
+    """The client's money goes back: an expense of `member`'s wallet on the order's ID
+    (category «Mijozga qaytarildi») and the order's paid sum goes down. Refused when the
+    wallet holds less. Runs in the caller's transaction."""
+    # the same lock withdraw_profit takes: a refund and a profit withdrawal out of one
+    # wallet never both read the balance before either is booked
+    FinanceCategory.objects.select_for_update().filter(code=CAT_PROFIT).first()
+    have = balance(member)
+    if m["amount"] > have:
+        raise ServiceError(f"Hamyonda faqat {money(have)} bor.")
+    ref = str(order.order_number or "")
+    op = create_operation(
+        internal=True,
+        member=member,
+        author=member,
+        kind=OpKind.EXPENSE,
+        amount=m["amount"],
+        category_code=CAT_CLIENT_REFUND,
+        currency=m["cur"],
+        orig_amount=m.get("orig"),
+        rate=m.get("rate"),
+        order_ref=ref,
+        comment=(comment or f"Buyurtma №{ref} bekor qilindi — mijozga qaytarildi")[:2000],
+        source="site",
+        site_user=site_user,
+    )
+    _sub_from_order_paid(order, m, rate)
+    return op
 
 
 # =================================================================== warranty / site entry / feedback

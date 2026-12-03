@@ -39,6 +39,8 @@ from django.db.models import Sum
 
 from core.exceptions import ServiceError
 
+from order.constants import OrderStatus
+
 from . import services as S
 from .constants import CAT_PROFIT, CAT_REFUND, CAT_SALARY, CategoryKind, OpKind, PayType
 from .models import (
@@ -325,6 +327,8 @@ def assign(ref: str, info=None, memo: dict | None = None) -> OrderOverhead | Non
     ready = getattr(info, "ready_date", None) if info else None
     if info is None or ready is None or ready < since() or not _settled(ready):
         return None
+    if info.order is not None and info.order.status == OrderStatus.CANCELLED:
+        return None  # a cancelled order carries no share of the overhead
     r = _month_rate(ready, {} if memo is None else memo)
     base = q2(info.price_uzs)
     try:
@@ -417,6 +421,39 @@ def withdrawn() -> Decimal:
     return q2(taken + boss_over_salary())
 
 
+def _cancelled_rows() -> list[dict]:
+    """Open cancellations: the prepayment the company kept (paid − given back) minus what
+    the order already cost. May be negative (the money spent on it is a loss)."""
+    from order.models import OrderCancellation
+
+    canc = list(
+        OrderCancellation.objects.filter(
+            restored_at__isnull=True, order__order_number__isnull=False
+        ).select_related("order")
+    )
+    refs = [str(c.order.order_number) for c in canc]
+    stats = S.order_stats_bulk(refs)
+    infos = S.order_infos(refs)
+    rows = []
+    for c in canc:
+        ref = str(c.order.order_number)
+        info = infos.get(ref)
+        retained = q2(D(c.paid_uzs) - D(c.refund_amount))
+        spent = q2(D((stats.get(ref) or {}).get("spent", ZERO)))
+        rows.append(
+            {
+                "ref": ref,
+                "client": info.client if info else "",
+                "cancelled_at": c.cancelled_at,
+                "retained": retained,
+                "spent": spent,
+                "gross": q2(retained - spent),
+            }
+        )
+    rows.sort(key=lambda r: r["cancelled_at"], reverse=True)
+    return rows
+
+
 def profit_pool(memo: dict | None = None) -> dict:
     """What may be taken out now — cash-safe: what the orders Готов from the start and
     paid in full brought over their direct cost, minus ALL the real overhead since the
@@ -444,7 +481,10 @@ def profit_pool(memo: dict | None = None) -> dict:
         }
         full = info.manual.is_closed if info.manual else (info.rest is not None and info.rest <= 0)
         (paid_orders if full else waiting).append(row)
-    gross = q2(sum((r["gross"] for r in paid_orders), ZERO))
+    cancelled = _cancelled_rows()
+    gross = q2(
+        sum((r["gross"] for r in paid_orders), ZERO) + sum((r["gross"] for r in cancelled), ZERO)
+    )
     real = real_overhead(memo)
     out = withdrawn()
     return {
@@ -455,6 +495,7 @@ def profit_pool(memo: dict | None = None) -> dict:
         "available": q2(gross - real - out),
         "paid_orders": sorted(paid_orders, key=lambda r: r["ready_date"], reverse=True),
         "waiting": sorted(waiting, key=lambda r: r["ready_date"], reverse=True),
+        "cancelled": cancelled,
     }
 
 
