@@ -10,6 +10,7 @@ import {
   Clock,
   Hammer,
   Pencil,
+  Plus,
   RotateCcw,
   Wallet,
 } from "lucide-react";
@@ -218,10 +219,19 @@ export function OrdersPage() {
               <div className="muted text-sm">
                 <AddressLink nested address={r.address} link={r.address_link} mapUrl={r.map_url} lat={r.lat} lon={r.lon} />
               </div>
-              <div className="flex items-center justify-between">
-                <DeadlinePill deadline={r.deadline} />
-                {showMoney && <MoneyLeft className="text-sm" left={r.money_left} total={r.total_price} />}
-              </div>
+              <DeadlinePill deadline={r.deadline} />
+              {showMoney && (
+                <div className="flex items-center justify-between gap-2 text-sm">
+                  <span>
+                    <span className="muted">Jami: </span>
+                    <span className="font-medium tabular-nums">{money(r.total_price)}</span>
+                  </span>
+                  <span>
+                    <span className="muted">Qoldiq: </span>
+                    <MoneyLeft left={r.money_left} total={r.total_price} />
+                  </span>
+                </div>
+              )}
             </div>
           )}
         />
@@ -249,6 +259,7 @@ export function OrderDetailPage() {
   const [moveDetailingDue, setMoveDetailingDue] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [restoring, setRestoring] = useState(false);
+  const [addingAdvance, setAddingAdvance] = useState(false);
 
   const inv = ["orders", "dashboard", "detailings", "assemblies", "meterings"];
   const run = useAction(
@@ -392,18 +403,24 @@ export function OrderDetailPage() {
                   items={[
                     ["Summa", money(o.price)],
                     ["Olingan", money(o.lost_money)],
-                    ...(o.advance_pending
-                      ? ([[
+                    ...(o.advances_pending ?? (o.advance_pending ? [o.advance_pending] : [])).map(
+                      (a) =>
+                        [
                           "Avans",
                           <span className="text-amber-600">
-                            ⏳ {money({ amount: Number(o.advance_pending.amount), currency: o.advance_pending.currency })} — rahbar tasdig'ini kutmoqda
+                            ⏳ {money({ amount: Number(a.amount), currency: a.currency })} — rahbar tasdig'ini kutmoqda
                           </span>,
-                        ]] as [string, JSX.Element][])
-                      : []),
+                        ] as [string, JSX.Element],
+                    ),
                     ["Qoldiq", <MoneyLeft className="text-base" left={o.money_left} total={o.total_price} />],
                   ]}
                 />
                 <PaidBar left={o.money_left} total={o.total_price} />
+                {o.actions.add_advance && (
+                  <Button variant="outline" className="w-full" icon={<Plus className="h-4 w-4" />} onClick={() => setAddingAdvance(true)}>
+                    Avans qo'shish
+                  </Button>
+                )}
               </div>
             </Card>
           )}
@@ -498,6 +515,7 @@ export function OrderDetailPage() {
       {tab === "history" && <OrderHistory orderId={o.id} />}
 
       {editing && <OrderEditModal order={o} onClose={() => setEditing(false)} />}
+      {addingAdvance && <AdvanceAddModal order={o} onClose={() => setAddingAdvance(false)} />}
       {editLocation && (
         <LocationEditModal
           resource="orders"
@@ -697,6 +715,7 @@ function OrderEditModal({ order, onClose }: { order: OrderDetail; onClose: () =>
   const { data: meta } = useMeta();
   const { data: factories } = useAll<Factory>("factories");
   const canPrice = order.actions.edit_price;
+  const canPaid = !!order.actions.edit_paid;
   const [form, setForm] = useState({
     order_number: String(order.order_number),
     factory: String(order.factory.id),
@@ -716,7 +735,8 @@ function OrderEditModal({ order, onClose }: { order: OrderDetail; onClose: () =>
         desc: form.desc,
         reception_date: form.reception_date,
         end_date: form.end_date || null,
-        ...(canPrice ? { price: form.price, lost_money: form.lost_money, discount: Number(form.discount || 0) } : {}),
+        ...(canPrice ? { price: form.price, discount: Number(form.discount || 0) } : {}),
+        ...(canPrice && canPaid ? { lost_money: form.lost_money } : {}),
       }),
     { success: "Buyurtma saqlandi", invalidate: ["orders", "dashboard"], onSuccess: onClose },
   );
@@ -756,14 +776,54 @@ function OrderEditModal({ order, onClose }: { order: OrderDetail; onClose: () =>
             <Field label="Umumiy summa" error={errors.price}>
               <MoneyInput value={form.price} currencies={meta?.currencies} onChange={(price) => setForm({ ...form, price })} />
             </Field>
-            <Field label="Olingan summa" error={errors.lost_money}>
-              <MoneyInput value={form.lost_money} currencies={meta?.currencies} onChange={(lost_money) => setForm({ ...form, lost_money })} />
-            </Field>
+            {canPaid ? (
+              <Field label="Olingan summa" hint="Faqat xatoni tuzatish uchun — yangi pul «Avans qo'shish» orqali" error={errors.lost_money}>
+                <MoneyInput value={form.lost_money} currencies={meta?.currencies} onChange={(lost_money) => setForm({ ...form, lost_money })} />
+              </Field>
+            ) : (
+              <Field label="Olingan summa" hint="Yangi pul — buyurtma sahifasida «Avans qo'shish»; rahbar tasdiqlagach yoziladi">
+                <Input value={money(order.lost_money)} disabled />
+              </Field>
+            )}
             <Field label="Chegirma, %" error={errors.discount}>
               <Input type="number" value={form.discount} onChange={(e) => setForm({ ...form, discount: e.target.value })} />
             </Field>
           </>
         )}
+      </div>
+    </Modal>
+  );
+}
+
+function AdvanceAddModal({ order, onClose }: { order: OrderDetail; onClose: () => void }) {
+  const { data: meta } = useMeta();
+  const cur = order.price?.currency ?? "UZS";
+  const [amount, setAmount] = useState<{ amount: number | string; currency: string }>({ amount: "", currency: cur });
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const save = useAction(() => api.post(`/orders/${order.id}/advance/`, { amount }), {
+    success: "Avans rahbarga tasdiqlash uchun yuborildi",
+    invalidate: ["orders", "dashboard", "finance"],
+    onSuccess: onClose,
+  });
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Buyurtma №${order.order_number}: avans qo'shish`}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>Bekor qilish</Button>
+          <Button loading={save.isPending} onClick={() => save.mutateAsync().catch((e) => setErrors(fieldErrors(e)))}>Yuborish</Button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <Field label="Mijozdan olingan summa" error={errors.amount} hint="Rahbar pulni qabul qilgach «Olingan»ga qo'shiladi. Umumiy summa o'zgarmaydi">
+          <MoneyInput value={amount} currencies={meta?.currencies} onChange={setAmount} />
+        </Field>
+        <div className="muted text-xs">
+          Jami: {money(order.total_price)} · Olingan: {money(order.lost_money)} · Qoldiq: {money(order.money_left)}
+        </div>
       </div>
     </Modal>
   );

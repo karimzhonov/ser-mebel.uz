@@ -605,6 +605,12 @@ def underpaid_orders(qs=None):
 # --- «Bekor qilish» (owner only) ---
 
 
+def can_edit_paid(user) -> bool:
+    """Who may type the order's «Полученная сумма» by hand (a correction): the owner.
+    Everyone else adds the client's money as an advance the boss confirms."""
+    return bool(user is not None and user.is_active and user.is_superuser)
+
+
 def can_cancel_order(user) -> bool:
     """Only the owner (a superuser) cancels and restores an order."""
     return bool(user is not None and user.is_active and user.is_superuser)

@@ -316,7 +316,7 @@ Every event carries computed recipients (`to` / `admins` / `channel_id` / `group
 | finance.month_submitted | `member, month, summary, note, closing, admins, channel_id` (bot then GETs `finance/month-report/excel/` per admin) | bot |
 | finance.manual_order_created / manual_order_closed | `order, spent, channel_id` | bot |
 | finance.handover_requested | `operation, who, ref, client, sum_text, rest_text, admins` | bot collect |
-| finance.advance_requested | `advance: Advance, admins` — a new order came with an advance: the boss presses «✅ Pulni qabul qildim» / «✏️ Boshqa summa oldim» / «❌ Pul kelmadi» (`finance/advances/{id}/accept|reject/`) | order create (site) |
+| finance.advance_requested | `advance: Advance, admins, extra` — an advance waits for the boss: he presses «✅ Pulni qabul qildim» / «✏️ Boshqa summa oldim» / «❌ Pul kelmadi» (`finance/advances/{id}/accept|reject/`). `extra` (bool, optional — missing = false): false = entered when the order was created, true = one more payment on an existing order («Avans qo'shish» on the order page) | order create (site); `POST orders/{id}/advance/` (site) |
 | finance.handover_resolved | `operation, action, client, sum_text, member_balance` | bot |
 | finance.warranty_given | `letter, by_name, admins` | bot |
 | finance.site_entry_created | `task, collector_name, to, fallback` | bot collect |

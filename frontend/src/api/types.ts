@@ -664,6 +664,8 @@ export interface ProductionRow {
 export interface OrderDetail extends Order {
   /** the advance entered at creation, waiting for the boss («Avans tasdiqlash») */
   advance_pending?: { id: number; amount: string; currency: string } | null;
+  /** every advance still waiting for the boss («Avans qo'shish» may add several) */
+  advances_pending?: { id: number; amount: string; currency: string; created_at: string }[];
   /** the zamer's price calculation; after the order only the bosh menejer edits it */
   calculation?: { id: number; can_edit: boolean } | null;
   design_type: { id: number; name: string; folder: number | null } | null;
@@ -697,6 +699,10 @@ export interface OrderDetail extends Order {
     go_to_assembly: boolean;
     finance: boolean;
     edit_price: boolean;
+    /** «Avans qo'shish» (POST orders/{id}/advance/): waits for the boss to confirm */
+    add_advance?: boolean;
+    /** owner only: «Olingan summa» typed by hand (a correction) */
+    edit_paid?: boolean;
     /** owner only: «Bekor qilish» (POST orders/{id}/cancel/) */
     cancel?: boolean;
     /** owner only: «Tiklash» of a cancelled order (POST orders/{id}/restore/) */

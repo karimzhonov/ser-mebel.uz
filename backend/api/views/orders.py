@@ -69,6 +69,7 @@ from order.services import (
     DETAILING_SEND_MSG,
     advance_order_status,
     can_cancel_order,
+    can_edit_paid,
     can_send_to_assembly,
     can_send_to_detailing,
     cancel_order,
@@ -94,6 +95,7 @@ from ..serializers.orders import (
     DetailingServiceOutSerializer,
     DetailingSerializer,
     FactorySerializer,
+    OrderAdvanceAddSerializer,
     OrderCancelSerializer,
     OrderCreateSerializer,
     OrderDetailSerializer,
@@ -173,6 +175,15 @@ def _history(obj, exclude=()):
             }
         )
     return result
+
+
+def _money_key(m):
+    """(amount, currency) of a Money for «did it change?»; None / empty = 0."""
+    if m is None or m.amount is None:
+        return (0, None)
+    if not m.amount:
+        return (0, None)
+    return (round(float(m.amount), 2), str(m.currency))
 
 
 class FactoryViewSet(viewsets.ModelViewSet):
@@ -295,7 +306,33 @@ class OrderViewSet(viewsets.ModelViewSet):
                     raise PermissionDenied("Narxni o'zgartirishga ruxsat yo'q.")
         serializer = OrderUpdateSerializer(order, data=data, partial=True)
         serializer.is_valid(raise_exception=True)
+        if "lost_money" in serializer.validated_data and not can_edit_paid(request.user):
+            if _money_key(serializer.validated_data["lost_money"]) != _money_key(
+                order.lost_money
+            ):
+                # owner's rule: the client's money reaches the order only through an
+                # advance the boss confirmed («Avans qo'shish»)
+                raise ServiceError(
+                    "Olingan summa rahbar avansni tasdiqlagach o'zgaradi — «Avans qo'shish»",
+                    "lost_money",
+                )
+            serializer.validated_data.pop("lost_money")
         serializer.save()
+        return self._detail(order)
+
+    @action(detail=True, methods=["post"], serializer_class=OrderAdvanceAddSerializer)
+    def advance(self, request, pk=None):
+        """«Avans qo'shish»: {amount: {amount, currency}} — one more payment of the client.
+        It waits for the boss («Avans tasdiqlash», Telegram) and only then is booked."""
+        if not (request.user.has_perm("order.change_order") and can_view_price(request)):
+            raise PermissionDenied("Avans qo'shishga ruxsat yo'q.")
+        order = self.get_object()
+        body = OrderAdvanceAddSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        m = body.validated_data["amount"]
+        from accounting.services import advance_add
+
+        advance_add(order, m.amount, str(m.currency), by_user=request.user)
         return self._detail(order)
 
     @action(detail=True, methods=["post"])

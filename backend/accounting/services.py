@@ -2506,9 +2506,14 @@ def advance_text(amount, cur: str) -> str:
     return f"{fmt_cur(D(amount), cur)} {cur_name(cur)}"
 
 
-def advance_open(order: Order, amount, currency: str, by_user: User | None = None):
-    """The manager entered an advance when creating the order: it waits for the boss
-    (Telegram card + «Avans tasdiqlash» on the site). None when there is no advance."""
+def advance_open(
+    order: Order, amount, currency: str, by_user: User | None = None, extra: bool = False
+):
+    """An advance the manager entered — at order creation, or later (`extra`, «Avans
+    qo'shish» on the order page: every new payment of the client goes the same way). It
+    waits for the boss (Telegram card + «Avans tasdiqlash» on the site) and reaches the
+    order's «Полученная сумма» only once he confirms; the order's total never changes.
+    None when there is no advance."""
     amount = q2(D(amount or 0))
     if amount <= 0:
         return None
@@ -2517,8 +2522,21 @@ def advance_open(order: Order, amount, currency: str, by_user: User | None = Non
     )
     from . import events as E
 
-    E.advance_requested(adv)
+    E.advance_requested(adv, extra=extra)
     return adv
+
+
+def advance_add(order: Order, amount, currency: str, by_user: User) -> OrderAdvance:
+    """«Avans qo'shish»: one more payment of the client on an existing order."""
+    from order.constants import OrderStatus
+
+    if order.status == OrderStatus.CANCELLED:
+        raise ServiceError("Buyurtma bekor qilingan")
+    if str(currency or "UZS") not in ("UZS", "USD"):
+        raise ServiceError("Valyuta noto'g'ri", "amount")
+    if q2(D(amount or 0)) <= 0:
+        raise ServiceError("Avans summasini kiriting", "amount")
+    return advance_open(order, amount, currency, by_user=by_user, extra=True)
 
 
 def advance_accept(

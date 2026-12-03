@@ -19,6 +19,7 @@ from order.services import (
     ASSEMBLY_SEND_MSG,
     INSTALLING_CONFIRM_MSG,
     can_cancel_order,
+    can_edit_paid,
     can_send_to_assembly,
     can_send_to_detailing,
     installing_needs_head_confirm,
@@ -133,6 +134,7 @@ class OrderDetailSerializer(OrderSerializer):
     production = serializers.SerializerMethodField()
     actions = serializers.SerializerMethodField()
     advance_pending = serializers.SerializerMethodField()
+    advances_pending = serializers.SerializerMethodField()
     cancellation = serializers.SerializerMethodField()
 
     class Meta(OrderSerializer.Meta):
@@ -142,6 +144,7 @@ class OrderDetailSerializer(OrderSerializer):
             "actions",
             "calculation",
             "advance_pending",
+            "advances_pending",
             "cancellation",
         ]
         read_only_fields = fields
@@ -176,12 +179,30 @@ class OrderDetailSerializer(OrderSerializer):
             )
         return data
 
+    def _pending(self, obj):
+        if not hasattr(obj, "_pending_advances"):
+            obj._pending_advances = list(obj.advances.filter(status="pending").order_by("pk"))
+        return obj._pending_advances
+
     def get_advance_pending(self, obj):
-        """The advance entered at creation, still waiting for the boss (None if none)."""
-        a = obj.advances.filter(status="pending").first()
-        if a is None:
-            return None
-        return {"id": a.pk, "amount": str(a.amount), "currency": a.currency}
+        """The oldest advance still waiting for the boss (None if none). Kept for older
+        clients; the order page reads `advances_pending`."""
+        rows = self.get_advances_pending(obj)
+        return rows[0] if rows else None
+
+    def get_advances_pending(self, obj):
+        """Every advance still waiting for the boss («Avans qo'shish» may add several)."""
+        if not can_view_price(self.context.get("request")):
+            return []
+        return [
+            {
+                "id": a.pk,
+                "amount": str(a.amount),
+                "currency": a.currency,
+                "created_at": a.created_at,
+            }
+            for a in self._pending(obj)
+        ]
 
     def get_design_type(self, obj):
         dt = obj.design_type
@@ -259,6 +280,12 @@ class OrderDetailSerializer(OrderSerializer):
             "cancel": can_cancel_order(user) and obj.status in CANCELLABLE,
             "restore": can_cancel_order(user) and cancelled,
             "edit": user.has_perm("order.change_order") and not cancelled,
+            # «Avans qo'shish»: a new payment of the client, confirmed by the boss
+            "add_advance": user.has_perm("order.change_order")
+            and can_view_price(self.context.get("request"))
+            and not cancelled,
+            # «Olingan summa» typed by hand (a correction) — owner only
+            "edit_paid": can_edit_paid(user) and not cancelled,
             "detailing": can_send_to_detailing(user) and obj.status == OrderStatus.CREATED,
             # move the detailing deadline from the order page (POST orders/{id}/detailing-due/)
             "detailing_due": can_send_to_detailing(user)
@@ -339,6 +366,10 @@ class OrderCancelSerializer(serializers.Serializer):
     )
     currency = serializers.ChoiceField(choices=["UZS", "USD"], required=False, default="UZS")
     member = serializers.IntegerField(required=False, allow_null=True, default=None)
+
+
+class OrderAdvanceAddSerializer(serializers.Serializer):
+    amount = MoneyField()
 
 
 class OrderUpdateSerializer(serializers.ModelSerializer):
