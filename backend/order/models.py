@@ -10,6 +10,7 @@ from filer.models.foldermodels import Folder
 from phonenumber_field.modelfields import PhoneNumberField
 from simple_history.models import HistoricalRecords
 
+from core.exceptions import ServiceError
 from core.utils import create_folder
 
 from .constants import (
@@ -119,8 +120,17 @@ class Order(models.Model):
         return order_money_left_display(self)
 
     def change_status(self, status):
+        self.set_status(status)
+        self.after_status_change(status)
+
+    def set_status(self, status):
+        """Only the status write (no SMS, no hooks): for callers that hold the row lock
+        and run `after_status_change` once the transaction block is left."""
         self.status = status
         self.save(update_fields=["status"])
+
+    def after_status_change(self, status):
+        """The side effects of a status change: the SMS and the section hooks."""
         self.send_sms()
         if status == OrderStatus.ASSEMBLY:
             from .assembly.services import on_order_assembly
@@ -136,8 +146,28 @@ class Order(models.Model):
 
         send_order_status_sms(self)
 
+    def _guard_cancel_transition(self, update_fields) -> None:
+        """An order enters «Отменён» only through order.services.cancel_order (flag
+        `_cancelling`) and leaves it only through restore_order (flag `_restoring`): no
+        other save (admin form, a stale instance in some service) may change it."""
+        if update_fields is not None and "status" not in update_fields:
+            return
+        cancelling = getattr(self, "_cancelling", False)
+        restoring = getattr(self, "_restoring", False)
+        if self._state.adding:
+            current = None
+        else:
+            current = Order.objects.filter(pk=self.pk).values_list("status", flat=True).first()
+        if current == self.status:
+            return
+        if self.status == OrderStatus.CANCELLED and not cancelling:
+            raise ServiceError("Buyurtmani faqat «Bekor qilish» tugmasi bilan bekor qilasiz")
+        if current == OrderStatus.CANCELLED and not restoring:
+            raise ServiceError("Buyurtma bekor qilingan — avval tiklang")
+
     def save(self, *args, **kwargs):
         resolve_order_status_on_save(self)
+        self._guard_cancel_transition(kwargs.get("update_fields"))
         if self.pk is None and not self.order_number:
             # Auto-number = last assigned order_number + 1, not the pk (pk can have
             # gaps from deleted orders). Manual entry is blocked on the add form
@@ -146,6 +176,47 @@ class Order(models.Model):
             last_number = Order.objects.aggregate(models.Max("order_number"))["order_number__max"]
             self.order_number = (last_number or 0) + 1
         super().save(*args, **kwargs)
+
+
+class OrderCancellation(models.Model):
+    """«Bekor qilish» of an order (owner only): why, from which status, and the client's
+    prepayment that went back. The numbers are a snapshot taken before the refund was
+    booked (so'm). A row with restored_at set is history; at most one is open per order."""
+
+    order = models.ForeignKey(Order, models.CASCADE, related_name="cancellations")
+    from_status = models.CharField(max_length=32)
+    reason = models.TextField()
+    cancelled_at = models.DateTimeField(auto_now_add=True)
+    cancelled_by = models.ForeignKey(
+        "oauth.User", models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    paid_uzs = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    spent_uzs = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    suggested_refund = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    # what really went back to the client, so'm (0 = nothing returned)
+    refund_amount = models.DecimalField(max_digits=16, decimal_places=2, default=0)
+    refund_currency = models.CharField(max_length=3, default="UZS")
+    refund_orig = models.DecimalField(max_digits=16, decimal_places=2, null=True, blank=True)
+    refund_operation = models.ForeignKey(
+        "accounting.Operation", models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    restored_at = models.DateTimeField(null=True, blank=True)
+    restored_by = models.ForeignKey(
+        "oauth.User", models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+
+    class Meta:
+        ordering = ["-cancelled_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["order"],
+                condition=models.Q(restored_at__isnull=True),
+                name="uniq_open_order_cancellation",
+            )
+        ]
+
+    def __str__(self):
+        return f"#{self.order_id} bekor qilingan"
 
 
 @receiver(post_save, sender=Order)

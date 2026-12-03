@@ -783,7 +783,9 @@ def _order_row(info, st, names: dict | None = None, share=None) -> dict:
     """`share`: the order's OrderOverhead (stage 3) — the net profit takes it off."""
     if names is None:
         names = _cat_names(st["cats"])
-    profit = info.price_uzs - st["spent"] if info.price_uzs else None
+    cancelled = bool(info.order is not None and info.order.status == "cancelled")
+    # a cancelled order sold nothing: no profit figure (its result is on the «Foyda» page)
+    profit = info.price_uzs - st["spent"] if info.price_uzs and not cancelled else None
     overhead = share.amount if share is not None else None
     return {
         "ref": info.ref,
@@ -803,6 +805,9 @@ def _order_row(info, st, names: dict | None = None, share=None) -> dict:
         # part of «spent» taken on credit and not paid yet («Qarzlar»)
         "debt_unpaid": f(st.get("debt") or 0),
         "collected": f(st["collected"]),
+        # a cancelled order: the client's prepayment given back (lowers `collected`)
+        "cancelled": cancelled,
+        "refunded": f(st.get("refunded") or 0),
         "profit": None if profit is None else f(profit),
         # stage 3: the share of the overhead fixed on its Готов day (None before / not yet)
         "overhead": None if overhead is None else f(overhead),
@@ -1180,6 +1185,7 @@ class OverheadView(APIView):
                     **{k: f(pool[k]) for k in ("gross", "overhead", "withdrawn", "available")},
                     "paid_orders": _money_rows(pool["paid_orders"]),
                     "waiting": _money_rows(pool["waiting"]),
+                    "cancelled": _money_rows(pool["cancelled"]),
                 },
                 "can_withdraw": request.user.has_perm(ACC + "withdraw_profit")
                 and acting_member(request) is not None,

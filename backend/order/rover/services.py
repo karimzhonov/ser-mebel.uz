@@ -17,6 +17,8 @@ from accounting.text import now, today
 from core.exceptions import ServiceConflict, ServiceError, ServiceForbidden
 from oauth.constants import PRODUCTION_HEAD_PERMISSION, ROVER_CHECKER_PERMISSION, ROVER_PERMISSION
 
+from ..constants import OrderStatus, not_cancelled
+from ..services import ensure_not_cancelled
 from . import events
 from .models import Rover, RoverRework, RoverState
 
@@ -93,6 +95,8 @@ def release_rover(rover_id, at=None) -> bool:
         )
         if rover is None or rover.released_at is not None or rover.done:
             return False
+        if rover.order.status == OrderStatus.CANCELLED:
+            return False
         detailing = Detailing.objects.filter(order_id=rover.order_id).first()
         if not _service_passed(detailing, at):
             return False
@@ -113,6 +117,7 @@ def release_due_rovers(at) -> int:
     ids = list(
         Rover.objects.filter(released_at__isnull=True, done=False)
         .filter(ready)
+        .filter(not_cancelled())
         .order_by("pk")
         .values_list("pk", flat=True)[:200]
     )
@@ -180,6 +185,7 @@ def submit_rover(rover, *, by, price, note, price_usd=0) -> Rover:
             .select_related("order__client")
             .get(pk=rover.pk)
         )
+        ensure_not_cancelled(locked.order)
         if locked.done:
             raise ServiceConflict("Rover allaqachon bajarilgan")
         if locked.submitted_at:
@@ -227,6 +233,7 @@ def reject_rover(rover, *, by, reason) -> Rover:
             .select_related("order__client")
             .get(pk=rover.pk)
         )
+        ensure_not_cancelled(locked.order)
         if locked.done:
             raise ServiceConflict("Rover allaqachon tasdiqlangan")
         if locked.submitted_at is None:
@@ -253,6 +260,7 @@ def confirm_rover(rover, *, by) -> Rover:
             .select_related("order__client")
             .get(pk=rover.pk)
         )
+        ensure_not_cancelled(locked.order)
         if locked.done:
             raise ServiceConflict("Rover allaqachon tasdiqlangan")
         if locked.submitted_at is None:
@@ -292,6 +300,7 @@ def set_rover_due(rover, *, by, due_date=None, days=None) -> Rover:
             .select_related("order__client")
             .get(pk=rover.pk)
         )
+        ensure_not_cancelled(locked.order)
         if locked.done:
             raise ServiceConflict("Rover bajarilgan — muddatni o'zgartirib bo'lmaydi")
         if locked.due_date == due_date and not locked.due_auto:
@@ -317,7 +326,7 @@ def auto_set_rover_dues(at) -> int:
         due_date__isnull=True,
         released_at__lte=at - timedelta(days=1),
         released_at__gte=at - timedelta(days=3),
-    )
+    ).filter(not_cancelled())
     days = int(config.ROVER_AUTO_DUE_DAYS)
     count = 0
     for pk in list(base.order_by("pk").values_list("pk", flat=True)[:200]):
@@ -362,6 +371,7 @@ def due_rover_reminders(at) -> dict:
             due_date__isnull=False,
             released_at__isnull=False,
         )
+        .filter(not_cancelled())
         .select_related("order__client", "submitted_by", "checked_by", "due_set_by")
         .order_by("due_date", "pk")
     )
@@ -411,7 +421,7 @@ def rework_orders():
     (the worker already sees their client name there)."""
     from order.models import Order
 
-    return Order.objects.filter(rover__released_at__isnull=False)
+    return Order.objects.filter(rover__released_at__isnull=False).filter(not_cancelled(""))
 
 
 def create_rework(*, by, order, square, price_uzs=0, price_usd=0, note="") -> RoverRework:
@@ -421,6 +431,7 @@ def create_rework(*, by, order, square, price_uzs=0, price_usd=0, note="") -> Ro
         raise ServiceForbidden(NO_PERM)
     if order is None:
         raise ServiceError("Buyurtmani (mijozni) tanlang", field="order")
+    ensure_not_cancelled(order)
     if not rework_orders().filter(pk=order.pk).exists():
         raise ServiceError("Bu buyurtma rover bo'limidan o'tmagan", field="order")
     try:

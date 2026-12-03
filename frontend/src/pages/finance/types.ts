@@ -141,6 +141,10 @@ export interface FinOrder {
   /** part of `spent` taken on credit and not paid yet */
   debt_unpaid?: number;
   collected: number;
+  /** the order is cancelled: no profit figure; its result is on the «Foyda» page */
+  cancelled?: boolean;
+  /** the client's prepayment given back on cancel (so'm, already taken off `collected`) */
+  refunded?: number;
   profit: number | null;
   /** stage 3: the overhead share fixed on the Готов day (null: before the start / not yet) */
   overhead?: number | null;

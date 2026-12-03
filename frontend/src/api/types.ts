@@ -664,6 +664,8 @@ export interface ProductionRow {
 export interface OrderDetail extends Order {
   /** the advance entered at creation, waiting for the boss («Avans tasdiqlash») */
   advance_pending?: { id: number; amount: string; currency: string } | null;
+  /** every advance still waiting for the boss («Avans qo'shish» may add several) */
+  advances_pending?: { id: number; amount: string; currency: string; created_at: string }[];
   /** the zamer's price calculation; after the order only the bosh menejer edits it */
   calculation?: { id: number; can_edit: boolean } | null;
   design_type: { id: number; name: string; folder: number | null } | null;
@@ -697,7 +699,50 @@ export interface OrderDetail extends Order {
     go_to_assembly: boolean;
     finance: boolean;
     edit_price: boolean;
+    /** «Avans qo'shish» (POST orders/{id}/advance/): waits for the boss to confirm */
+    add_advance?: boolean;
+    /** owner only: the client's total may go down (price / discount) */
+    lower_price?: boolean;
+    /** owner only: «Bekor qilish» (POST orders/{id}/cancel/) */
+    cancel?: boolean;
+    /** owner only: «Tiklash» of a cancelled order (POST orders/{id}/restore/) */
+    restore?: boolean;
   };
+  /** set only while the order is cancelled; the refund fields only with view_order_price */
+  cancellation?: OrderCancellation | null;
+}
+
+export interface OrderCancellation {
+  from_status: string;
+  from_status_label: string;
+  reason: string;
+  cancelled_at: string;
+  cancelled_by: { id: number; name: string } | null;
+  /** so'm */
+  refund_amount?: number;
+  refund_currency?: "UZS" | "USD";
+  /** the refund in USD when refund_currency is USD */
+  refund_orig?: number | null;
+  refund_operation_number?: number | null;
+}
+
+/** GET orders/{id}/cancel-preview/ — so'm except `paid` (in `currency`) */
+export interface OrderCancelPreview {
+  cancellable: boolean;
+  reason_blocked: string;
+  paid: number;
+  currency: string;
+  paid_uzs: number;
+  collected: number;
+  spent: number;
+  debt_unpaid: number;
+  payroll: number;
+  warehouse: number;
+  suggested: number;
+  by_category: { code: string; name: string; emoji: string; amount: number }[];
+  wallets: { id: number; name: string; balance: number }[];
+  pending_advance: { amount: number; currency: string } | null;
+  sheets: { id: number; number: number; worker: string; status: string; status_label: string }[];
 }
 
 export interface ProductionOrder extends Located {

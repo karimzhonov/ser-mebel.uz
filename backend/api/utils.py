@@ -128,6 +128,8 @@ def order_deadline(order) -> dict:
 
     if order.status == OrderStatus.DONE:
         return {"days": None, "level": "ok", "text": "Buyurtma tayyor"}
+    if order.status == OrderStatus.CANCELLED:
+        return {"days": None, "level": "idle", "text": "Bekor qilingan"}
     if order.status == OrderStatus.WAITING or order.end_date is None:
         return {"days": None, "level": "idle", "text": "Topshirish sanasi kutilmoqda"}
     days = (order.end_date - today()).days
@@ -144,7 +146,7 @@ def warning_filter(queryset, warning: str):
     from order.constants import OrderStatus
 
     t = today()
-    qs = queryset.exclude(status=OrderStatus.DONE)
+    qs = queryset.exclude(status__in=[OrderStatus.DONE, OrderStatus.CANCELLED])
     if warning == "success":
         return qs.filter(end_date__gt=t + timedelta(days=warning_order_days()))
     if warning == "warning":

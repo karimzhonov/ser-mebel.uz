@@ -20,7 +20,8 @@ from accounting.text import now, today
 from core.exceptions import ServiceConflict, ServiceError, ServiceForbidden
 from oauth.constants import ASSEMBLY_PERMISSION, PRODUCTION_HEAD_PERMISSION
 
-from ..constants import OrderStatus
+from ..constants import OrderStatus, not_cancelled
+from ..services import ensure_not_cancelled, lock_active_order
 from . import events
 from .constants import ASSEMBLY_MANAGER_PERMISSION
 
@@ -127,6 +128,7 @@ def assign_assembler(assembly, user, *, by=None, keep_started=False):
         raise ServiceError("Bu foydalanuvchi yig'uvchi emas", field="user")
     with transaction.atomic():
         locked = _lock(assembly.pk)
+        ensure_not_cancelled(locked.order)
         _ensure_past_detailing(locked)
         if locked.finished_at is not None:
             raise ServiceConflict("O'rnatildi — yig'uvchini o'zgartirib bo'lmaydi")
@@ -176,7 +178,8 @@ def activate_assembly(assembly, *, by=None):
     with transaction.atomic():
         locked = _lock(assembly.pk)
         if (
-            locked.installing_done
+            locked.order.status == OrderStatus.CANCELLED
+            or locked.installing_done
             or locked.user_id is None
             or locked.started_at is not None
             or not in_assembly(locked)
@@ -225,8 +228,11 @@ def mark_assembly_done(assembly, *, by=None):
     holder of `assembly.change_assembly` may press it (`by=None` = internal)."""
     if assembly.done:
         raise ServiceError("Yig'ish allaqachon bajarilgan")
+    ensure_not_cancelled(assembly.order)
     _ensure_past_detailing(assembly)
     with transaction.atomic():
+        # lock order everywhere: the Order row first, then the job (cancel takes the Order)
+        order = lock_active_order(assembly.order_id)
         locked = _lock(assembly.pk)
         if by is not None and not (
             by.pk == locked.user_id or by.has_perm("assembly.change_assembly")
@@ -238,7 +244,6 @@ def mark_assembly_done(assembly, *, by=None):
         locked.done = True
         locked.rev += 1
         _save(locked, by=by)
-        order = locked.order
         order.status = OrderStatus.INSTALLING
         order.save(update_fields=["status"])
     return locked
@@ -249,6 +254,7 @@ def _finish(assembly, *, by, note, require_assembled):
     become «Tayyor» here - that is `confirm_assembly`."""
     note = note.strip() if isinstance(note, str) else ""
     with transaction.atomic():
+        order = lock_active_order(assembly.order_id)
         locked = _lock(assembly.pk)
         # the row is checked as it is now, not as the caller's (maybe stale) instance
         if not (locked.user_id == by.pk or by.has_perm("assembly.change_assembly")):
@@ -272,7 +278,6 @@ def _finish(assembly, *, by, note, require_assembled):
         locked.finished_by = by
         locked.rev += 1
         _save(locked, by=by)
-        order = locked.order
         if order.status == OrderStatus.ASSEMBLY:
             order.status = OrderStatus.INSTALLING
             order._history_user = by
@@ -289,6 +294,7 @@ def confirm_assembly(assembly, *, by):
     if not by.has_perm(f"oauth.{PRODUCTION_HEAD_PERMISSION}"):
         raise ServiceForbidden("Tasdiqlashni faqat Ishlab chiqarish rahbari qiladi")
     with transaction.atomic():
+        order = lock_active_order(assembly.order_id)
         locked = _lock(assembly.pk)
         if locked.installing_done:
             raise ServiceConflict("Allaqachon tayyor")
@@ -300,7 +306,6 @@ def confirm_assembly(assembly, *, by):
         locked.confirmed_by = by
         locked.rev += 1
         _save(locked, by=by)
-        order = locked.order
         if order.status != OrderStatus.DONE:
             order.status = OrderStatus.DONE
             order._history_user = by
@@ -338,6 +343,7 @@ def set_assembly_due(assembly, *, by, due_date=None, days=None):
         raise ServiceError("Muddat bir yildan uzoq bo'lishi mumkin emas", field="due")
     with transaction.atomic():
         locked = _lock(assembly.pk)
+        ensure_not_cancelled(locked.order)
         if locked.installing_done or locked.finished_at is not None:
             raise ServiceConflict("Yig'ish ishi bajarilgan — muddatni o'zgartirib bo'lmaydi")
         if locked.due_date == due_date and not locked.due_auto:
@@ -365,7 +371,7 @@ def auto_set_assembly_dues(at) -> int:
         due_date__isnull=True,
         started_at__lte=at - timedelta(days=1),
         started_at__gte=at - timedelta(days=3),
-    )
+    ).filter(not_cancelled())
     days = int(config.ASSEMBLY_AUTO_DUE_DAYS)
     count = 0
     for pk in list(base.order_by("pk").values_list("pk", flat=True)[:200]):

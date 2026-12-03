@@ -14,6 +14,7 @@ ORDER_STATUS = {
     "assembly": "Yig'ish",
     "installing": "O'rnatish",
     "done": "Tayyor",
+    "cancelled": "Bekor qilingan",
 }
 
 METERING_STATUS = {

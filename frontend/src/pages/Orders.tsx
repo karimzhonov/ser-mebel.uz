@@ -1,14 +1,18 @@
 import { useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
   ArrowRight,
+  Ban,
   BookOpen,
   Calculator,
   CheckCircle2,
   Clock,
   Hammer,
   Pencil,
+  Plus,
+  RotateCcw,
   Wallet,
 } from "lucide-react";
 import { api, fieldErrors } from "@/api/client";
@@ -20,11 +24,14 @@ import type {
   Metering,
   Money,
   Order,
+  OrderCancellation,
   OrderDetail,
   StatusStats,
 } from "@/api/types";
 import { useAuth } from "@/auth/AuthContext";
 import { OrderFinance } from "@/pages/finance/Wallets";
+import { som, usd } from "@/pages/finance/shared";
+import { CANCEL_INVALIDATE, CancelOrderModal } from "@/pages/orders/CancelOrderModal";
 import {
   AddressLink,
   BackLink,
@@ -213,10 +220,19 @@ export function OrdersPage() {
               <div className="muted text-sm">
                 <AddressLink nested address={r.address} link={r.address_link} mapUrl={r.map_url} lat={r.lat} lon={r.lon} />
               </div>
-              <div className="flex items-center justify-between">
-                <DeadlinePill deadline={r.deadline} />
-                {showMoney && <MoneyLeft className="text-sm" left={r.money_left} total={r.total_price} />}
-              </div>
+              <DeadlinePill deadline={r.deadline} />
+              {showMoney && (
+                <div className="flex items-center justify-between gap-2 text-sm">
+                  <span>
+                    <span className="muted">Jami: </span>
+                    <span className="font-medium tabular-nums">{money(r.total_price)}</span>
+                  </span>
+                  <span>
+                    <span className="muted">Qoldiq: </span>
+                    <MoneyLeft left={r.money_left} total={r.total_price} />
+                  </span>
+                </div>
+              )}
             </div>
           )}
         />
@@ -242,6 +258,9 @@ export function OrderDetailPage() {
   const [confirm, setConfirm] = useState<null | "next-status" | "go-to-assembly">(null);
   const [sendDetailing, setSendDetailing] = useState(false);
   const [moveDetailingDue, setMoveDetailingDue] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [addingAdvance, setAddingAdvance] = useState(false);
 
   const inv = ["orders", "dashboard", "detailings", "assemblies", "meterings"];
   const run = useAction(
@@ -255,6 +274,12 @@ export function OrderDetailPage() {
       },
     },
   );
+
+  const restore = useAction(() => api.post(`/orders/${id}/restore/`).then((r) => r.data), {
+    success: "Buyurtma tiklandi",
+    invalidate: CANCEL_INVALIDATE,
+    onSuccess: () => setRestoring(false),
+  });
 
   if (isLoading || !o) return <PageLoader />;
   const a = o.actions;
@@ -313,11 +338,21 @@ export function OrderDetailPage() {
                 {a.next_status_label}
               </Button>
             )}
+            {a.restore && (
+              <Button variant="outline" icon={<RotateCcw className="h-4 w-4" />} onClick={() => setRestoring(true)}>
+                Tiklash
+              </Button>
+            )}
+            {a.cancel && (
+              <Button variant="danger" icon={<Ban className="h-4 w-4" />} onClick={() => setCancelling(true)}>
+                Bekor qilish
+              </Button>
+            )}
           </>
         }
       />
 
-      <ProgressBar status={o.status} />
+      {o.status === "cancelled" ? <CancelledCard c={o.cancellation} /> : <ProgressBar status={o.status} />}
 
       <Segmented
         className="mb-4"
@@ -342,7 +377,7 @@ export function OrderDetailPage() {
                   "Manzil",
                   <span className="inline-flex items-start gap-1">
                     <AddressLink address={o.address} link={o.address_link} mapUrl={o.map_url} lat={o.lat} lon={o.lon} />
-                    {can("order.change_order") && (
+                    {can("order.change_order") && o.status !== "cancelled" && (
                       <IconButton label="Manzil va lokatsiyani o'zgartirish" className="-my-2 h-8 w-8" onClick={() => setEditLocation(true)}>
                         <Pencil className="h-3.5 w-3.5" />
                       </IconButton>
@@ -369,18 +404,24 @@ export function OrderDetailPage() {
                   items={[
                     ["Summa", money(o.price)],
                     ["Olingan", money(o.lost_money)],
-                    ...(o.advance_pending
-                      ? ([[
+                    ...(o.advances_pending ?? (o.advance_pending ? [o.advance_pending] : [])).map(
+                      (a) =>
+                        [
                           "Avans",
                           <span className="text-amber-600">
-                            ⏳ {money({ amount: Number(o.advance_pending.amount), currency: o.advance_pending.currency })} — rahbar tasdig'ini kutmoqda
+                            ⏳ {money({ amount: Number(a.amount), currency: a.currency })} — rahbar tasdig'ini kutmoqda
                           </span>,
-                        ]] as [string, JSX.Element][])
-                      : []),
+                        ] as [string, JSX.Element],
+                    ),
                     ["Qoldiq", <MoneyLeft className="text-base" left={o.money_left} total={o.total_price} />],
                   ]}
                 />
                 <PaidBar left={o.money_left} total={o.total_price} />
+                {o.actions.add_advance && (
+                  <Button variant="outline" className="w-full" icon={<Plus className="h-4 w-4" />} onClick={() => setAddingAdvance(true)}>
+                    Avans qo'shish
+                  </Button>
+                )}
               </div>
             </Card>
           )}
@@ -475,6 +516,7 @@ export function OrderDetailPage() {
       {tab === "history" && <OrderHistory orderId={o.id} />}
 
       {editing && <OrderEditModal order={o} onClose={() => setEditing(false)} />}
+      {addingAdvance && <AdvanceAddModal order={o} onClose={() => setAddingAdvance(false)} />}
       {editLocation && (
         <LocationEditModal
           resource="orders"
@@ -491,6 +533,16 @@ export function OrderDetailPage() {
       {moveDetailingDue && p.detailing && (
         <DetailingDueModal orderId={o.id} detailingId={p.detailing.id} dueAt={p.detailing.due_at} onClose={() => setMoveDetailingDue(false)} />
       )}
+      {cancelling && <CancelOrderModal order={o} onClose={() => setCancelling(false)} />}
+      <Confirm
+        open={restoring}
+        onClose={() => setRestoring(false)}
+        title="Buyurtma tiklansinmi?"
+        text={`Buyurtma «${o.cancellation?.from_status_label ?? "oldingi"}» holatiga qaytadi. Mijozga qaytarilgan pul qaytarilmaydi — buyurtmada qarz sifatida ko'rinadi.`}
+        confirmLabel="Tiklash"
+        loading={restore.isPending}
+        onConfirm={() => restore.mutate()}
+      />
       <Confirm
         open={!!confirm}
         onClose={() => setConfirm(null)}
@@ -499,6 +551,42 @@ export function OrderDetailPage() {
         loading={run.isPending}
         onConfirm={() => confirm && run.mutate(confirm)}
       />
+    </div>
+  );
+}
+
+/** Shown instead of the progress bar while the order is cancelled. */
+function CancelledCard({ c }: { c?: OrderCancellation | null }) {
+  // missing without view_order_price
+  const refund = c?.refund_amount;
+  return (
+    <div className="mb-5 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm dark:border-rose-500/30 dark:bg-rose-500/10">
+      <div className="flex flex-wrap items-center gap-2 font-semibold text-rose-700 dark:text-rose-300">
+        <Ban className="h-4 w-4" /> Bekor qilingan
+        {c && (
+          <span className="font-normal text-rose-700/80 dark:text-rose-300/80">
+            · {dateTime(c.cancelled_at)}
+            {c.cancelled_by && ` · ${c.cancelled_by.name}`}
+            {` · «${c.from_status_label}» holatidan`}
+          </span>
+        )}
+      </div>
+      {c && c.reason && <p className="mt-2 whitespace-pre-wrap text-slate-700 dark:text-slate-200">{c.reason}</p>}
+      {c && refund != null && (
+        <p className="mt-2 text-slate-700 dark:text-slate-200">
+          {refund > 0 ? (
+            <>
+              Mijozga qaytarildi:{" "}
+              <b className="tabular-nums">
+                {c.refund_currency === "USD" && c.refund_orig != null ? `${usd(c.refund_orig)} (≈ ${som(refund)})` : som(refund)}
+              </b>
+              {c.refund_operation_number != null && <span className="muted"> · operatsiya #{c.refund_operation_number}</span>}
+            </>
+          ) : (
+            <span className="muted">Mijozga pul qaytarilmadi</span>
+          )}
+        </p>
+      )}
     </div>
   );
 }
@@ -635,7 +723,7 @@ function OrderEditModal({ order, onClose }: { order: OrderDetail; onClose: () =>
     reception_date: order.reception_date,
     end_date: order.end_date ?? "",
     price: (order.price ?? { amount: 0, currency: "USD" }) as { amount: number | string; currency: string },
-    lost_money: (order.lost_money ?? { amount: 0, currency: "USD" }) as { amount: number | string; currency: string },
+    lost_money: (order.lost_money ?? { amount: 0, currency: order.price?.currency ?? "USD" }) as { amount: number | string; currency: string },
     discount: String(order.discount ?? 0),
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -648,8 +736,18 @@ function OrderEditModal({ order, onClose }: { order: OrderDetail; onClose: () =>
         reception_date: form.reception_date,
         end_date: form.end_date || null,
         ...(canPrice ? { price: form.price, lost_money: form.lost_money, discount: Number(form.discount || 0) } : {}),
-      }),
-    { success: "Buyurtma saqlandi", invalidate: ["orders", "dashboard"], onSuccess: onClose },
+      }).then((r) => r.data as { advance_sent?: boolean }),
+    {
+      invalidate: ["orders", "dashboard", "finance"],
+      onSuccess: (r) => {
+        toast.success(
+          r.advance_sent
+            ? "Saqlandi. Qo'shilgan summa rahbar tasdig'iga yuborildi"
+            : "Buyurtma saqlandi",
+        );
+        onClose();
+      },
+    },
   );
   return (
     <Modal
@@ -684,17 +782,59 @@ function OrderEditModal({ order, onClose }: { order: OrderDetail; onClose: () =>
         </Field>
         {canPrice && (
           <>
-            <Field label="Umumiy summa" error={errors.price}>
+            <Field
+              label="Umumiy summa"
+              hint={order.actions.lower_price ? undefined : "Faqat oshirish mumkin — kamaytirishni rahbar qiladi"}
+              error={errors.price}
+            >
               <MoneyInput value={form.price} currencies={meta?.currencies} onChange={(price) => setForm({ ...form, price })} />
             </Field>
-            <Field label="Olingan summa" error={errors.lost_money}>
+            <Field label="Olingan summa" hint="Oshirsangiz, farqi avans bo'lib rahbar tasdig'iga ketadi — rahbar tasdiqlagach yoziladi" error={errors.lost_money}>
               <MoneyInput value={form.lost_money} currencies={meta?.currencies} onChange={(lost_money) => setForm({ ...form, lost_money })} />
             </Field>
-            <Field label="Chegirma, %" error={errors.discount}>
+            <Field
+              label="Chegirma, %"
+              hint={order.actions.lower_price ? undefined : "Chegirmani oshirish summani kamaytiradi — faqat rahbar"}
+              error={errors.discount}
+            >
               <Input type="number" value={form.discount} onChange={(e) => setForm({ ...form, discount: e.target.value })} />
             </Field>
           </>
         )}
+      </div>
+    </Modal>
+  );
+}
+
+function AdvanceAddModal({ order, onClose }: { order: OrderDetail; onClose: () => void }) {
+  const { data: meta } = useMeta();
+  const cur = order.price?.currency ?? "UZS";
+  const [amount, setAmount] = useState<{ amount: number | string; currency: string }>({ amount: "", currency: cur });
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const save = useAction(() => api.post(`/orders/${order.id}/advance/`, { amount }), {
+    success: "Avans rahbarga tasdiqlash uchun yuborildi",
+    invalidate: ["orders", "dashboard", "finance"],
+    onSuccess: onClose,
+  });
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Buyurtma №${order.order_number}: avans qo'shish`}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>Bekor qilish</Button>
+          <Button loading={save.isPending} onClick={() => save.mutateAsync().catch((e) => setErrors(fieldErrors(e)))}>Yuborish</Button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <Field label="Mijozdan olingan summa" error={errors.amount} hint="Rahbar pulni qabul qilgach «Olingan»ga qo'shiladi. Umumiy summa o'zgarmaydi">
+          <MoneyInput value={amount} currencies={meta?.currencies} onChange={setAmount} />
+        </Field>
+        <div className="muted text-xs">
+          Jami: {money(order.total_price)} · Olingan: {money(order.lost_money)} · Qoldiq: {money(order.money_left)}
+        </div>
       </div>
     </Modal>
   );

@@ -521,6 +521,10 @@ def month_excel(month: str):
 
 # ------------------------------------------------------------------ order advance
 @_safe
-def advance_requested(adv):
-    """A new order came with an advance: the boss confirms he got the money."""
-    emit("finance.advance_requested", {"advance": dto.advance_dto(adv), "admins": admin_ids()})
+def advance_requested(adv, extra: bool = False):
+    """An advance waits for the boss to confirm he got the money. `extra`: a later
+    payment on an existing order («Avans qo'shish»), not the one entered at creation."""
+    emit(
+        "finance.advance_requested",
+        {"advance": dto.advance_dto(adv), "admins": admin_ids(), "extra": extra},
+    )

@@ -18,6 +18,15 @@ interface OrderRow {
   overhead: number;
   net: number;
 }
+/** a cancelled order: the prepayment kept (paid − given back) minus what it cost */
+interface CancelledRow {
+  ref: string;
+  client: string;
+  cancelled_at: string;
+  retained: number;
+  spent: number;
+  gross: number;
+}
 interface MonthRow {
   month: string;
   label: string;
@@ -33,7 +42,7 @@ interface OverheadReport {
   since: string;
   rate: { months: string[]; overhead: number; sales: number; rate: number };
   months: MonthRow[];
-  pool: { gross: number; overhead: number; withdrawn: number; available: number; paid_orders: OrderRow[]; waiting: OrderRow[] };
+  pool: { gross: number; overhead: number; withdrawn: number; available: number; paid_orders: OrderRow[]; waiting: OrderRow[]; cancelled?: CancelledRow[] };
   can_withdraw: boolean;
   wallets: { id: number; name: string; balance: number }[];
 }
@@ -47,6 +56,7 @@ export function FinanceProfitPage() {
   const [open, setOpen] = useState<string | null>(null);
   if (isLoading || !data) return <PageLoader />;
   const p = data.pool;
+  const cancelled = p.cancelled ?? [];
   return (
     <div className="space-y-4">
       <PageHeader
@@ -63,7 +73,7 @@ export function FinanceProfitPage() {
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatTile label="Hozirgi stavka" value={pct(data.rate.rate)} tone="primary" hint={`${data.rate.months[0]} – ${data.rate.months[data.rate.months.length - 1]}: ${som(data.rate.overhead)} ÷ ${som(data.rate.sales)}`} />
-        <StatTile label="To'langan buyurtmalar yalpi foydasi" value={som(p.gross)} tone="ok" hint={`${p.paid_orders.length} ta buyurtma: shartnoma − to'g'ridan-to'g'ri xarajat`} />
+        <StatTile label="To'langan buyurtmalar yalpi foydasi" value={som(p.gross)} tone="ok" hint={`${p.paid_orders.length} ta buyurtma: shartnoma − to'g'ridan-to'g'ri xarajat${cancelled.length ? ` · ${cancelled.length} ta bekor qilingan` : ""}`} />
         <StatTile label={`(−) Umumiy xarajat, ${date(data.since)} dan`} value={som(p.overhead)} tone="danger" hint={`(−) yechilgan: ${som(p.withdrawn)} (rahbar oyligidan ortig'i ham)`} />
         <StatTile label="Yechish mumkin" value={som(p.available)} tone={p.available > 0 ? "ok" : "danger"} />
       </div>
@@ -96,6 +106,8 @@ export function FinanceProfitPage() {
         <OrdersCard title="To'liq to'langan buyurtmalar (foydaga kiradi)" rows={p.paid_orders} />
         <OrdersCard title="To'lov kutilayotganlar (hali kirmaydi)" rows={p.waiting} muted />
       </div>
+
+      {cancelled.length > 0 && <CancelledCard rows={cancelled} />}
 
       {withdrawing && <WithdrawModal report={data} onClose={() => setWithdrawing(false)} />}
     </div>
@@ -172,6 +184,30 @@ function OrdersCard({ title, rows, muted }: { title: string; rows: OrderRow[]; m
           ))}
         </div>
       )}
+    </Card>
+  );
+}
+
+function CancelledCard({ rows }: { rows: CancelledRow[] }) {
+  return (
+    <Card title="Bekor qilinganlar (foydaga kiradi)">
+      <div className="divide-y divide-slate-100 text-sm dark:divide-slate-800">
+        {rows.map((r) => (
+          <div key={r.ref} className="flex flex-wrap items-baseline justify-between gap-2 py-2">
+            <span>
+              <Link to={`/finance/orders?bucket=tugadi&search=${encodeURIComponent(r.ref)}`} className="font-medium hover:underline">
+                ID {r.ref}
+              </Link>{" "}
+              · {r.client} <span className="muted">· bekor qilindi {date(r.cancelled_at)}</span>
+              <span className="muted block text-xs">
+                qolgan avans {som(r.retained)} − sarflangan {som(r.spent)}
+              </span>
+            </span>
+            <b className={cn("tabular-nums", r.gross < 0 ? "text-rose-600" : "text-emerald-700 dark:text-emerald-400")}>{som(r.gross)}</b>
+          </div>
+        ))}
+      </div>
+      <p className="muted mt-2 text-xs">Mijozdan qolgan pul (to'langan − qaytarilgan) minus buyurtmaga sarflangan. Manfiy bo'lsa — zarar.</p>
     </Card>
   );
 }

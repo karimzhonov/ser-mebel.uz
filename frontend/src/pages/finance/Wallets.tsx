@@ -108,10 +108,20 @@ export function FinanceOrdersPage() {
                 <span>
                   <span className="font-semibold">{r.ref}</span> · {r.client}
                   {r.manual && <Badge className="ml-1">qo'lda</Badge>}
+                  {r.cancelled && (
+                    <Badge tone="danger" className="ml-1 md:hidden">
+                      bekor
+                    </Badge>
+                  )}
                 </span>
               ),
             },
-            { key: "st", header: "Holat", cell: (r) => <span className="text-sm">{r.status_label}</span>, hideOnMobile: true },
+            {
+              key: "st",
+              header: "Holat",
+              cell: (r) => (r.cancelled ? <Badge tone="danger">Bekor qilingan</Badge> : <span className="text-sm">{r.status_label}</span>),
+              hideOnMobile: true,
+            },
             { key: "t", header: "Shartnoma", cell: (r) => <span className="tabular-nums">{r.total ? inCur(r.total, r.currency) : "—"}</span> },
             { key: "rest", header: "Mijoz qoldig'i", cell: (r) => <span className="tabular-nums">{r.rest === null ? "—" : inCur(r.rest, r.currency)}</span> },
             {
@@ -161,6 +171,18 @@ function OrderFinanceBody({ o }: { o: FinOrder }) {
   const byCode = Object.fromEntries((options?.categories ?? []).map((c) => [c.code, c]));
   return (
     <div className="space-y-4">
+      {(o.cancelled || !!o.refunded) && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl bg-rose-50 px-3 py-2 text-sm dark:bg-rose-500/10">
+          {o.cancelled && <Badge tone="danger">Bekor qilingan</Badge>}
+          {!!o.refunded && (
+            <span>
+              💸 Mijozga qaytarildi: <b className="tabular-nums">{som(o.refunded)}</b>
+              <span className="muted"> (to'langan summadan ayirilgan)</span>
+            </span>
+          )}
+          {o.cancelled && <span className="muted">Foyda/zarar «Foyda» sahifasida, bekor qilinganlar ro'yxatida.</span>}
+        </div>
+      )}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <StatTile label="Shartnoma" value={o.total ? inCur(o.total, o.currency) : "—"} tone="primary" hint={o.currency === "USD" ? `≈ ${som(o.price_uzs)}` : undefined} />
         <StatTile label="Saytda olingan" value={o.paid === null ? "—" : inCur(o.paid, o.currency)} tone="ok" hint={o.rest !== null ? `qoldiq ${inCur(o.rest, o.currency)}` : undefined} />

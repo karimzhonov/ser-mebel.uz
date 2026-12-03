@@ -1,3 +1,4 @@
+from core.exceptions import ServiceConflict, ServiceError, ServiceForbidden
 from core.geo import UNSET
 from core.notifications import (
     SMS_ORDER_ASSEMBLY,
@@ -6,7 +7,7 @@ from core.notifications import (
     SMS_ORDER_WORKING,
 )
 
-from .constants import OrderStatus
+from .constants import CANCELLABLE, OrderStatus
 
 _STATUS_SMS_TEMPLATES = {
     OrderStatus.DETAILING: SMS_ORDER_DETAILING,
@@ -382,6 +383,7 @@ def set_order_location(order, *, point, link=UNSET, address=UNSET, by=None):
 
     with transaction.atomic():
         locked = Order.objects.select_for_update().get(pk=order.pk)
+        ensure_not_cancelled(locked)
         new_lat, new_lon, new_link = resolve_location(locked, point, link)
         fields = []
         if (locked.lat, locked.lon, locked.address_link) != (new_lat, new_lon, new_link):
@@ -400,6 +402,26 @@ def set_order_location(order, *, point, link=UNSET, address=UNSET, by=None):
     for name in ("lat", "lon", "address", "address_link"):
         setattr(order, name, getattr(locked, name))
     return order, bool(fields)
+
+
+CANCELLED_MSG = "Buyurtma bekor qilingan — avval tiklang"
+
+
+def ensure_not_cancelled(order) -> None:
+    """Every write on a cancelled order is refused until the owner restores it."""
+    if order.status == OrderStatus.CANCELLED:
+        raise ServiceError(CANCELLED_MSG)
+
+
+def lock_active_order(pk):
+    """The order row locked for update (the lock the owner's cancel takes too), refused
+    when it is cancelled. Use inside `transaction.atomic()` before any status write: a
+    stale instance must never turn a cancelled order back into a live one."""
+    from .models import Order
+
+    locked = Order.objects.select_for_update().get(pk=pk)
+    ensure_not_cancelled(locked)
+    return locked
 
 
 DETAILING_SEND_MSG = "Detalirovkaga bosh menejer yuboradi"
@@ -428,16 +450,23 @@ def send_order_to_detailing(order, *, due_at):
     from .detailing.models import Detailing
     from .detailing.services import clean_detailing_due
 
+    ensure_not_cancelled(order)
     if order.status != OrderStatus.CREATED:
         raise ServiceError("Detalirovkaga faqat «Yaratildi» holatidagi buyurtma yuboriladi")
     due_at = clean_detailing_due(due_at)
     from django.db import transaction
 
     with transaction.atomic():
-        detailing, _ = Detailing.objects.get_or_create(order=order)
+        locked = lock_active_order(order.pk)
+        if locked.status != OrderStatus.CREATED:
+            raise ServiceError("Detalirovkaga faqat «Yaratildi» holatidagi buyurtma yuboriladi")
+        detailing, _ = Detailing.objects.get_or_create(order=locked)
         detailing.due_at = due_at
         detailing.save(update_fields=["due_at"])
-        order.change_status(OrderStatus.DETAILING)
+        locked.set_status(OrderStatus.DETAILING)
+    # SMS / Telegram cards run after the row lock is released
+    locked.after_status_change(OrderStatus.DETAILING)
+    order.status = locked.status
     return order
 
 
@@ -475,24 +504,32 @@ def advance_order_status(order):
     from core.exceptions import ServiceError
     from core.i18n import order_status as order_status_uz
 
-    next_status = OrderStatus.next_status(order.status)
-    if next_status == OrderStatus.DETAILING:
-        # owner's rule: detailing always gets a deadline — only via «Detalirovkaga yuborish»
-        raise ServiceError(
-            "Detalirovkaga «Detalirovkaga yuborish» tugmasi bilan, muddatini belgilab yuboring"
-        )
-    if next_status == OrderStatus.ASSEMBLY:
-        # only via «Yig'ishga yuborish» (head / assembly manager, assembly row must exist)
-        raise ServiceError(
-            "Yig'ishga «Yig'ishga yuborish» tugmasi bilan yuboring (Ishlab chiqarish rahbari)"
-        )
-    if order.status == OrderStatus.INSTALLING and installing_needs_head_confirm(order):
-        raise ServiceError(INSTALLING_CONFIRM_MSG)
-    if next_status is None:
-        raise ServiceError(
-            f"Holatni o'zgartirib bo'lmaydi: «{order_status_uz(order.status)}» — yakuniy holat."
-        )
-    order.change_status(next_status)
+    from django.db import transaction
+
+    with transaction.atomic():
+        order_row = lock_active_order(order.pk)
+        next_status = OrderStatus.next_status(order_row.status)
+        if next_status == OrderStatus.DETAILING:
+            # owner's rule: detailing always gets a deadline — only via «Detalirovkaga yuborish»
+            raise ServiceError(
+                "Detalirovkaga «Detalirovkaga yuborish» tugmasi bilan, muddatini belgilab yuboring"
+            )
+        if next_status == OrderStatus.ASSEMBLY:
+            # only via «Yig'ishga yuborish» (head / assembly manager, assembly row must exist)
+            raise ServiceError(
+                "Yig'ishga «Yig'ishga yuborish» tugmasi bilan yuboring (Ishlab chiqarish rahbari)"
+            )
+        if order_row.status == OrderStatus.INSTALLING and installing_needs_head_confirm(order_row):
+            raise ServiceError(INSTALLING_CONFIRM_MSG)
+        if next_status is None:
+            raise ServiceError(
+                f"Holatni o'zgartirib bo'lmaydi: «{order_status_uz(order_row.status)}» — "
+                "yakuniy holat."
+            )
+        order_row.set_status(next_status)
+    # SMS / section hooks run after the row lock is released
+    order_row.after_status_change(next_status)
+    order.status = order_row.status
     return order
 
 
@@ -502,14 +539,22 @@ def send_order_to_assembly(order):
 
     from .assembly.models import Assembly
 
-    if order.status != OrderStatus.WORKING:
-        raise ServiceError("Yig'ishga faqat «Xomashyo buyurtmasi» holatidagi buyurtma yuboriladi")
-    assembly = Assembly.objects.filter(order=order).first()
-    if assembly is None:
-        raise ServiceError(
-            "Bu buyurtma uchun yig'ish yaratilmagan — detalirovkada maydonni ko'rsating."
-        )
-    order.change_status(OrderStatus.ASSEMBLY)
+    from django.db import transaction
+
+    with transaction.atomic():
+        locked = lock_active_order(order.pk)
+        if locked.status != OrderStatus.WORKING:
+            raise ServiceError(
+                "Yig'ishga faqat «Xomashyo buyurtmasi» holatidagi buyurtma yuboriladi"
+            )
+        assembly = Assembly.objects.filter(order=locked).first()
+        if assembly is None:
+            raise ServiceError(
+                "Bu buyurtma uchun yig'ish yaratilmagan — detalirovkada maydonni ko'rsating."
+            )
+        locked.set_status(OrderStatus.ASSEMBLY)
+    locked.after_status_change(OrderStatus.ASSEMBLY)
+    order.status = locked.status
     return assembly
 
 
@@ -555,3 +600,245 @@ def underpaid_orders(qs=None):
             )
         )
     )
+
+
+# --- the client's total on the edit form ---
+
+PRICE_LOWER_MSG = "Mijoz summasini faqat rahbar kamaytira oladi — oshirish mumkin"
+
+
+def can_lower_price(user) -> bool:
+    """Who may lower the client's total (price, or a bigger discount): the owner only.
+    The bosh menejer and everyone else may only raise it (owner's rule)."""
+    return bool(user is not None and user.is_active and user.is_superuser)
+
+
+def check_price_change(user, order, fields: dict) -> None:
+    """Refuse an order edit that lowers the client's total (price after discount) for
+    anyone but the owner. `fields` = the validated edit (may hold price / discount)."""
+    if "price" not in fields and "discount" not in fields:
+        return
+    if can_lower_price(user) or order.price is None or not order.price.amount:
+        return  # the owner, or no total yet (filling it in for the first time)
+    new_price = fields.get("price", order.price)
+    new_discount = fields.get("discount", order.discount)
+    if new_price is None or new_price.amount is None:
+        raise ServiceError(PRICE_LOWER_MSG, "price")
+    if str(new_price.currency) != str(order.price.currency):
+        raise ServiceError("Summaning valyutasini faqat rahbar o'zgartira oladi", "price")
+
+    def total(amount, discount):
+        return round(float(amount) * (1 - float(discount or 0) / 100), 2)
+
+    if total(new_price.amount, new_discount) < total(order.price.amount, order.discount):
+        field = "price" if new_price.amount < order.price.amount else "discount"
+        raise ServiceError(PRICE_LOWER_MSG, field)
+
+
+# --- «Bekor qilish» (owner only) ---
+
+
+def can_cancel_order(user) -> bool:
+    """Only the owner (a superuser) cancels and restores an order."""
+    return bool(user is not None and user.is_active and user.is_superuser)
+
+
+def _cancel_wallets() -> list[dict]:
+    from accounting import services as S
+
+    balances = S.balances()
+    return [
+        {"id": m.pk, "name": m.name, "balance": balances.get(m.pk, S.ZERO)} for m in S.wallets()
+    ]
+
+
+def cancel_preview(order) -> dict:
+    """What the cancel dialog shows: the suggested refund and its numbers, the wallets
+    with their balances, a pending advance and the salary sheets that mention this ID."""
+    from django.db.models import Q
+
+    from accounting import services as S
+    from accounting.models import OrderAdvance
+    from payroll.models import SheetLine
+
+    ref = str(order.order_number or "")
+    reason_blocked = ""
+    if order.status == OrderStatus.CANCELLED:
+        reason_blocked = "Allaqachon bekor qilingan"
+    elif order.status not in CANCELLABLE:
+        reason_blocked = "Tayyor buyurtmani bekor qilib bo'lmaydi"
+    pending = OrderAdvance.objects.filter(order=order, status="pending").first()
+    if pending is not None and not reason_blocked:
+        reason_blocked = "Avval avansni tasdiqlang yoki rad eting"
+    lines = SheetLine.objects.filter(Q(order=order) | Q(order_ref=ref) if ref else Q(order=order))
+    sheets = []
+    seen = set()
+    for ln in lines.select_related("sheet__worker").order_by("sheet_id"):
+        sh = ln.sheet
+        if sh.pk in seen:
+            continue
+        seen.add(sh.pk)
+        sheets.append(
+            {
+                "id": sh.pk,
+                "number": sh.number,
+                "worker": sh.worker.name,
+                "status": sh.status,
+                "status_label": sh.get_status_display(),
+            }
+        )
+    return {
+        "suggestion": S.client_refund_suggestion(order),
+        "wallets": _cancel_wallets(),
+        "pending_advance": (
+            {"amount": pending.amount, "currency": pending.currency} if pending else None
+        ),
+        "sheets": sheets,
+        "cancellable": not reason_blocked,
+        "reason_blocked": reason_blocked,
+    }
+
+
+def cancel_order(
+    order,
+    *,
+    by,
+    reason: str,
+    refund_amount=0,
+    currency: str = "UZS",
+    member=None,
+):
+    """The owner cancels an order. The client's prepayment may go back: `refund_amount`
+    (in `currency`, 0..paid) is booked as an expense of `member`'s wallet and lowers the
+    order's paid sum. Nothing else is sent: no SMS, no bot event. Returns the
+    OrderCancellation."""
+    from django.db import transaction
+
+    from accounting import services as S
+    from accounting.models import OrderAdvance
+
+    from .models import Order, OrderCancellation
+
+    if not can_cancel_order(by):
+        raise ServiceForbidden("Buyurtmani faqat rahbar bekor qiladi")
+    reason = str(reason or "").strip()
+    if len(reason) < 3:
+        raise ServiceError("Bekor qilish sababini yozing (kamida 3 belgi)", "reason")
+    if len(reason) > 2000:
+        raise ServiceError("Sabab juda uzun (2000 belgigacha)", "reason")
+    if currency not in ("UZS", "USD"):
+        raise ServiceError("Valyuta UZS yoki USD bo'lsin", "currency")
+    try:
+        amount = S.D(refund_amount or 0)
+    except (ServiceError, ArithmeticError, ValueError) as e:
+        raise ServiceError("Qaytariladigan summa noto'g'ri", "refund_amount") from e
+    if not amount.is_finite() or amount < 0:
+        raise ServiceError("Qaytariladigan summa noto'g'ri", "refund_amount")
+    # the (cached, maybe HTTP) USD rate is read once, before any row is locked
+    rate = S.usd_rate()
+    with transaction.atomic():
+        locked = Order.objects.select_for_update().get(pk=order.pk)
+        if locked.status == OrderStatus.CANCELLED:
+            raise ServiceConflict("Allaqachon bekor qilingan")
+        if locked.status not in CANCELLABLE:
+            raise ServiceError("Tayyor buyurtmani bekor qilib bo'lmaydi")
+        if OrderAdvance.objects.filter(order=locked, status="pending").exists():
+            raise ServiceError("Avval avansni tasdiqlang yoki rad eting")
+        if OrderCancellation.objects.filter(order=locked, restored_at__isnull=True).exists():
+            # a stale open record on a live order: never stack a second one
+            raise ServiceError(
+                "Bu buyurtmada ochiq bekor qilish yozuvi bor — rahbarga xabar bering"
+            )
+        snap = S.client_refund_suggestion(locked, rate)
+        m = None
+        if amount > 0:
+            if currency == "USD":
+                if not rate:
+                    raise ServiceError("Dollar kursi topilmadi", "currency")
+                m = {
+                    "amount": S.q2(round(amount * rate)),
+                    "cur": "USD",
+                    "orig": S.q2(amount),
+                    "rate": rate,
+                }
+            else:
+                m = {"amount": S.q2(amount), "cur": "UZS", "orig": None, "rate": None}
+            if m["amount"] <= 0:
+                raise ServiceError("Qaytariladigan summa noto'g'ri", "refund_amount")
+            if m["cur"] == snap["currency"]:
+                # same currency as the order: compare in it, no rounding slack
+                over = (m["orig"] if m["cur"] == "USD" else m["amount"]) > snap["paid"]
+            else:
+                # another currency: the so'm figures differ by rounding only
+                over = m["amount"] > snap["paid_uzs"] + 1
+            if over:
+                paid_text = f"{snap['paid_uzs']:,.0f}"
+                raise ServiceError(
+                    f"Qaytariladigan summa to'langan summadan oshmasin ({paid_text} so'm)",
+                    "refund_amount",
+                )
+            if member is None or member.pk not in {w.pk for w in S.wallets()}:
+                raise ServiceError("Pul qaytariladigan hamyonni tanlang", "member")
+        op = None
+        if m is not None:
+            op = S.book_client_refund(
+                locked,
+                member=member,
+                m=m,
+                site_user=by,
+                comment=f"Buyurtma №{locked.order_number} bekor qilindi: {reason}"[:2000],
+                rate=rate,
+            )
+        cancellation = OrderCancellation.objects.create(
+            order=locked,
+            from_status=locked.status,
+            reason=reason,
+            cancelled_by=by,
+            paid_uzs=snap["paid_uzs"],
+            spent_uzs=snap["spent"],
+            suggested_refund=snap["suggested"],
+            refund_amount=m["amount"] if m else 0,
+            refund_currency=m["cur"] if m else "UZS",
+            refund_orig=m["orig"] if m else None,
+            refund_operation=op,
+        )
+        locked.status = OrderStatus.CANCELLED
+        locked._cancelling = True
+        locked._history_user = by
+        locked.save(update_fields=["status"])
+    order.status = locked.status
+    order.lost_money = locked.lost_money
+    return cancellation
+
+
+def restore_order(order, *, by):
+    """The owner brings a cancelled order back to the status it was cancelled from. The
+    money given to the client stays given (the order shows it as a debt again). No SMS,
+    no events. Returns the closed OrderCancellation."""
+    from django.db import transaction
+    from django.utils import timezone
+
+    from .models import Order, OrderCancellation
+
+    if not can_cancel_order(by):
+        raise ServiceForbidden("Buyurtmani faqat rahbar tiklaydi")
+    with transaction.atomic():
+        locked = Order.objects.select_for_update().get(pk=order.pk)
+        if locked.status != OrderStatus.CANCELLED:
+            raise ServiceError("Buyurtma bekor qilinmagan")
+        cancellation = (
+            OrderCancellation.objects.select_for_update()
+            .filter(order=locked, restored_at__isnull=True)
+            .first()
+        )
+        if cancellation is None:
+            raise ServiceError("Bekor qilish yozuvi topilmadi")
+        locked.status = cancellation.from_status
+        locked._restoring = True
+        locked._history_user = by
+        locked.save(update_fields=["status"])
+        cancellation.restored_at = timezone.now()
+        cancellation.restored_by = by
+        cancellation.save(update_fields=["restored_at", "restored_by"])
+    order.status = locked.status
+    return cancellation
