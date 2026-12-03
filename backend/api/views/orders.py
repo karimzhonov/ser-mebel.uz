@@ -69,11 +69,11 @@ from order.services import (
     DETAILING_SEND_MSG,
     advance_order_status,
     can_cancel_order,
-    can_edit_paid,
     can_send_to_assembly,
     can_send_to_detailing,
     cancel_order,
     cancel_preview,
+    check_price_change,
     create_order,
     ensure_not_cancelled,
     restore_order,
@@ -177,13 +177,27 @@ def _history(obj, exclude=()):
     return result
 
 
-def _money_key(m):
-    """(amount, currency) of a Money for «did it change?»; None / empty = 0."""
-    if m is None or m.amount is None:
-        return (0, None)
-    if not m.amount:
-        return (0, None)
-    return (round(float(m.amount), 2), str(m.currency))
+def _paid_raise(order, new):
+    """The order form's «Olingan summa» compared with what the order has: None when it
+    is unchanged, the difference (Money) when it went up — that part waits for the boss
+    as an advance. Lowering it or switching its currency is refused."""
+    from djmoney.money import Money
+
+    old = order.lost_money
+    old_amount = old.amount if old is not None and old.amount is not None else 0
+    new_amount = new.amount if new is not None and new.amount is not None else 0
+    if old_amount and new_amount and str(old.currency) != str(new.currency):
+        raise ServiceError("Olingan summaning valyutasini o'zgartirib bo'lmaydi", "lost_money")
+    if round(new_amount - old_amount, 2) == 0:
+        return None
+    if new_amount < old_amount:
+        raise ServiceError(
+            "Olingan summani kamaytirib bo'lmaydi — u faqat rahbar tasdiqlagan avans bilan"
+            " o'zgaradi",
+            "lost_money",
+        )
+    cur = str(new.currency) if new is not None else str(old.currency)
+    return Money(new_amount - old_amount, cur)
 
 
 class FactoryViewSet(viewsets.ModelViewSet):
@@ -306,19 +320,21 @@ class OrderViewSet(viewsets.ModelViewSet):
                     raise PermissionDenied("Narxni o'zgartirishga ruxsat yo'q.")
         serializer = OrderUpdateSerializer(order, data=data, partial=True)
         serializer.is_valid(raise_exception=True)
-        if "lost_money" in serializer.validated_data and not can_edit_paid(request.user):
-            if _money_key(serializer.validated_data["lost_money"]) != _money_key(
-                order.lost_money
-            ):
-                # owner's rule: the client's money reaches the order only through an
-                # advance the boss confirmed («Avans qo'shish»)
-                raise ServiceError(
-                    "Olingan summa rahbar avansni tasdiqlagach o'zgaradi — «Avans qo'shish»",
-                    "lost_money",
-                )
-            serializer.validated_data.pop("lost_money")
-        serializer.save()
-        return self._detail(order)
+        check_price_change(request.user, order, serializer.validated_data)
+        extra = None
+        if "lost_money" in serializer.validated_data:
+            # owner's rule: «Olingan summa» never changes by hand, the owner and the bosh
+            # menejer included — a raise becomes an advance only the boss confirms
+            extra = _paid_raise(order, serializer.validated_data.pop("lost_money"))
+        with transaction.atomic():
+            serializer.save()
+            if extra is not None:
+                from accounting.services import advance_add
+
+                advance_add(order, extra.amount, str(extra.currency), by_user=request.user)
+        response = self._detail(order)
+        response.data["advance_sent"] = extra is not None
+        return response
 
     @action(detail=True, methods=["post"], serializer_class=OrderAdvanceAddSerializer)
     def advance(self, request, pk=None):

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
@@ -715,7 +716,6 @@ function OrderEditModal({ order, onClose }: { order: OrderDetail; onClose: () =>
   const { data: meta } = useMeta();
   const { data: factories } = useAll<Factory>("factories");
   const canPrice = order.actions.edit_price;
-  const canPaid = !!order.actions.edit_paid;
   const [form, setForm] = useState({
     order_number: String(order.order_number),
     factory: String(order.factory.id),
@@ -723,7 +723,7 @@ function OrderEditModal({ order, onClose }: { order: OrderDetail; onClose: () =>
     reception_date: order.reception_date,
     end_date: order.end_date ?? "",
     price: (order.price ?? { amount: 0, currency: "USD" }) as { amount: number | string; currency: string },
-    lost_money: (order.lost_money ?? { amount: 0, currency: "USD" }) as { amount: number | string; currency: string },
+    lost_money: (order.lost_money ?? { amount: 0, currency: order.price?.currency ?? "USD" }) as { amount: number | string; currency: string },
     discount: String(order.discount ?? 0),
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -735,10 +735,19 @@ function OrderEditModal({ order, onClose }: { order: OrderDetail; onClose: () =>
         desc: form.desc,
         reception_date: form.reception_date,
         end_date: form.end_date || null,
-        ...(canPrice ? { price: form.price, discount: Number(form.discount || 0) } : {}),
-        ...(canPrice && canPaid ? { lost_money: form.lost_money } : {}),
-      }),
-    { success: "Buyurtma saqlandi", invalidate: ["orders", "dashboard"], onSuccess: onClose },
+        ...(canPrice ? { price: form.price, lost_money: form.lost_money, discount: Number(form.discount || 0) } : {}),
+      }).then((r) => r.data as { advance_sent?: boolean }),
+    {
+      invalidate: ["orders", "dashboard", "finance"],
+      onSuccess: (r) => {
+        toast.success(
+          r.advance_sent
+            ? "Saqlandi. Qo'shilgan summa rahbar tasdig'iga yuborildi"
+            : "Buyurtma saqlandi",
+        );
+        onClose();
+      },
+    },
   );
   return (
     <Modal
@@ -773,19 +782,21 @@ function OrderEditModal({ order, onClose }: { order: OrderDetail; onClose: () =>
         </Field>
         {canPrice && (
           <>
-            <Field label="Umumiy summa" error={errors.price}>
+            <Field
+              label="Umumiy summa"
+              hint={order.actions.lower_price ? undefined : "Faqat oshirish mumkin — kamaytirishni rahbar qiladi"}
+              error={errors.price}
+            >
               <MoneyInput value={form.price} currencies={meta?.currencies} onChange={(price) => setForm({ ...form, price })} />
             </Field>
-            {canPaid ? (
-              <Field label="Olingan summa" hint="Faqat xatoni tuzatish uchun — yangi pul «Avans qo'shish» orqali" error={errors.lost_money}>
-                <MoneyInput value={form.lost_money} currencies={meta?.currencies} onChange={(lost_money) => setForm({ ...form, lost_money })} />
-              </Field>
-            ) : (
-              <Field label="Olingan summa" hint="Yangi pul — buyurtma sahifasida «Avans qo'shish»; rahbar tasdiqlagach yoziladi">
-                <Input value={money(order.lost_money)} disabled />
-              </Field>
-            )}
-            <Field label="Chegirma, %" error={errors.discount}>
+            <Field label="Olingan summa" hint="Oshirsangiz, farqi avans bo'lib rahbar tasdig'iga ketadi — rahbar tasdiqlagach yoziladi" error={errors.lost_money}>
+              <MoneyInput value={form.lost_money} currencies={meta?.currencies} onChange={(lost_money) => setForm({ ...form, lost_money })} />
+            </Field>
+            <Field
+              label="Chegirma, %"
+              hint={order.actions.lower_price ? undefined : "Chegirmani oshirish summani kamaytiradi — faqat rahbar"}
+              error={errors.discount}
+            >
               <Input type="number" value={form.discount} onChange={(e) => setForm({ ...form, discount: e.target.value })} />
             </Field>
           </>

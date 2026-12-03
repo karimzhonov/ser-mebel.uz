@@ -602,13 +602,40 @@ def underpaid_orders(qs=None):
     )
 
 
-# --- «Bekor qilish» (owner only) ---
+# --- the client's total on the edit form ---
+
+PRICE_LOWER_MSG = "Mijoz summasini faqat rahbar kamaytira oladi — oshirish mumkin"
 
 
-def can_edit_paid(user) -> bool:
-    """Who may type the order's «Полученная сумма» by hand (a correction): the owner.
-    Everyone else adds the client's money as an advance the boss confirms."""
+def can_lower_price(user) -> bool:
+    """Who may lower the client's total (price, or a bigger discount): the owner only.
+    The bosh menejer and everyone else may only raise it (owner's rule)."""
     return bool(user is not None and user.is_active and user.is_superuser)
+
+
+def check_price_change(user, order, fields: dict) -> None:
+    """Refuse an order edit that lowers the client's total (price after discount) for
+    anyone but the owner. `fields` = the validated edit (may hold price / discount)."""
+    if "price" not in fields and "discount" not in fields:
+        return
+    if can_lower_price(user) or order.price is None or not order.price.amount:
+        return  # the owner, or no total yet (filling it in for the first time)
+    new_price = fields.get("price", order.price)
+    new_discount = fields.get("discount", order.discount)
+    if new_price is None or new_price.amount is None:
+        raise ServiceError(PRICE_LOWER_MSG, "price")
+    if str(new_price.currency) != str(order.price.currency):
+        raise ServiceError("Summaning valyutasini faqat rahbar o'zgartira oladi", "price")
+
+    def total(amount, discount):
+        return round(float(amount) * (1 - float(discount or 0) / 100), 2)
+
+    if total(new_price.amount, new_discount) < total(order.price.amount, order.discount):
+        field = "price" if new_price.amount < order.price.amount else "discount"
+        raise ServiceError(PRICE_LOWER_MSG, field)
+
+
+# --- «Bekor qilish» (owner only) ---
 
 
 def can_cancel_order(user) -> bool:

@@ -701,8 +701,8 @@ export interface OrderDetail extends Order {
     edit_price: boolean;
     /** «Avans qo'shish» (POST orders/{id}/advance/): waits for the boss to confirm */
     add_advance?: boolean;
-    /** owner only: «Olingan summa» typed by hand (a correction) */
-    edit_paid?: boolean;
+    /** owner only: the client's total may go down (price / discount) */
+    lower_price?: boolean;
     /** owner only: «Bekor qilish» (POST orders/{id}/cancel/) */
     cancel?: boolean;
     /** owner only: «Tiklash» of a cancelled order (POST orders/{id}/restore/) */

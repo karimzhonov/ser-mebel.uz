@@ -19,7 +19,7 @@ from order.services import (
     ASSEMBLY_SEND_MSG,
     INSTALLING_CONFIRM_MSG,
     can_cancel_order,
-    can_edit_paid,
+    can_lower_price,
     can_send_to_assembly,
     can_send_to_detailing,
     installing_needs_head_confirm,
@@ -281,11 +281,11 @@ class OrderDetailSerializer(OrderSerializer):
             "restore": can_cancel_order(user) and cancelled,
             "edit": user.has_perm("order.change_order") and not cancelled,
             # «Avans qo'shish»: a new payment of the client, confirmed by the boss
+            # «Umumiy summa» / «Chegirma» may go down only for the owner
+            "lower_price": can_lower_price(user),
             "add_advance": user.has_perm("order.change_order")
             and can_view_price(self.context.get("request"))
             and not cancelled,
-            # «Olingan summa» typed by hand (a correction) — owner only
-            "edit_paid": can_edit_paid(user) and not cancelled,
             "detailing": can_send_to_detailing(user) and obj.status == OrderStatus.CREATED,
             # move the detailing deadline from the order page (POST orders/{id}/detailing-due/)
             "detailing_due": can_send_to_detailing(user)
