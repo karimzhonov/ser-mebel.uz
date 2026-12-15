@@ -635,6 +635,24 @@ def check_price_change(user, order, fields: dict) -> None:
         raise ServiceError(PRICE_LOWER_MSG, field)
 
 
+PAID_CURRENCY_MSG = "Olingan summaning valyutasini faqat rahbar o'zgartira oladi"
+
+
+def is_paid_currency_fix(user, order, new) -> bool:
+    """«Olingan summa» sent from the edit form in another currency than the order's paid
+    sum. Only the owner may do it: it is his correction of a sum kept in the wrong
+    currency, written as he typed it (no advance). Anyone else is refused. False when
+    the currency is the same or one of the two sums is empty."""
+    old = order.lost_money
+    old_amount = old.amount if old is not None and old.amount is not None else 0
+    new_amount = new.amount if new is not None and new.amount is not None else 0
+    if not (old_amount and new_amount) or str(old.currency) == str(new.currency):
+        return False
+    if not can_lower_price(user):
+        raise ServiceError(PAID_CURRENCY_MSG, "lost_money")
+    return True
+
+
 # --- «Bekor qilish» (owner only) ---
 
 
