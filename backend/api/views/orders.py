@@ -76,6 +76,7 @@ from order.services import (
     check_price_change,
     create_order,
     ensure_not_cancelled,
+    is_paid_currency_fix,
     restore_order,
     send_order_to_assembly,
     send_order_to_detailing,
@@ -180,14 +181,13 @@ def _history(obj, exclude=()):
 def _paid_raise(order, new):
     """The order form's «Olingan summa» compared with what the order has: None when it
     is unchanged, the difference (Money) when it went up — that part waits for the boss
-    as an advance. Lowering it or switching its currency is refused."""
+    as an advance. Lowering it is refused; a currency switch is checked before
+    (`is_paid_currency_fix`)."""
     from djmoney.money import Money
 
     old = order.lost_money
     old_amount = old.amount if old is not None and old.amount is not None else 0
     new_amount = new.amount if new is not None and new.amount is not None else 0
-    if old_amount and new_amount and str(old.currency) != str(new.currency):
-        raise ServiceError("Olingan summaning valyutasini o'zgartirib bo'lmaydi", "lost_money")
     if round(new_amount - old_amount, 2) == 0:
         return None
     if new_amount < old_amount:
@@ -322,9 +322,12 @@ class OrderViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         check_price_change(request.user, order, serializer.validated_data)
         extra = None
-        if "lost_money" in serializer.validated_data:
+        if "lost_money" in serializer.validated_data and not is_paid_currency_fix(
+            request.user, order, serializer.validated_data["lost_money"]
+        ):
             # owner's rule: «Olingan summa» never changes by hand, the owner and the bosh
-            # menejer included — a raise becomes an advance only the boss confirms
+            # menejer included — a raise becomes an advance only the boss confirms. The one
+            # exception: the owner moving it to another currency (saved as he typed it)
             extra = _paid_raise(order, serializer.validated_data.pop("lost_money"))
         with transaction.atomic():
             serializer.save()

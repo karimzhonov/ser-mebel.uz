@@ -128,6 +128,27 @@ def test_paid_sum_unchanged_lowered_or_other_currency(api, site_order):
     assert not OrderAdvance.objects.exists()
 
 
+def test_only_the_owner_fixes_the_paid_sum_currency(api, admin_api, site_order):
+    # the money came in so'm but the order kept it in dollars: the owner corrects it,
+    # written as he typed it — no advance, nothing booked again
+    r = api(*MANAGER).patch(
+        _url(site_order), {"lost_money": {"amount": 400, "currency": "UZS"}}, format="json"
+    )
+    assert r.status_code == 400 and r.data["field"] == "lost_money"
+    assert "rahbar" in str(r.data)
+    r = admin_api.patch(
+        _url(site_order),
+        {"lost_money": {"amount": 5_000_000, "currency": "UZS"}},
+        format="json",
+    )
+    assert r.status_code == 200, r.data
+    assert r.data["advance_sent"] is False
+    site_order.refresh_from_db()
+    assert site_order.lost_money.amount == Decimal("5000000")
+    assert str(site_order.lost_money.currency) == "UZS"
+    assert not OrderAdvance.objects.exists()
+
+
 # ------------------------------------------------ the client's total: up only, down by the owner
 def test_manager_raises_the_total_but_cannot_lower_it(api, admin_api, site_order):
     mgr = api(*MANAGER)
