@@ -93,6 +93,7 @@ from ..utils import apply_period, date_range, int_param
 log = logging.getLogger("finance.api")
 
 VIEW_ALL = "accounting.view_all_operations"
+FEEDBACK_MAX_FILE = 10 * 1024 * 1024
 ACC = "accounting."
 
 
@@ -1571,13 +1572,39 @@ class ClientFeedbackViewSet(
     serializer_class = ClientFeedbackSerializer
     permission_classes = [ModelPermissions]
     search_fields = ["order_ref", "client"]
-    http_method_names = ["get", "patch", "head", "options"]
+    http_method_names = ["get", "patch", "post", "head", "options"]
 
     def get_queryset(self):
         qs = super().get_queryset()
         st = self.request.query_params.get("status")
         qs = qs.filter(status=st) if st else qs
         return apply_period(qs, "ready_date", self.request.query_params)
+
+    @action(detail=True, methods=["post"], parser_classes=[MultiPartParser, FormParser])
+    def receive(self, request, pk=None):
+        """«✅ Fikr olindi» on the site — the bot's «📝 Fikr oldim» without the bot: the
+        feedback text and/or a screenshot (optional: the feedback may be taken by phone).
+        Moves the row to «Olindi» and tells the admins like the bot does."""
+        require_perm(request.user, "accounting.change_clientfeedback")
+        fb = self.get_object()
+        text = str(request.data.get("text") or "").strip()
+        upload = request.FILES.get("file")
+        if not text and not upload:
+            raise ServiceError("Mijoz fikrini yozing yoki skrinshot yuklang.", "text")
+        ext = ""
+        if upload:
+            if not (upload.content_type or "").startswith("image/"):
+                raise ServiceError("Skrinshot rasm bo'lishi kerak.", "file")
+            if upload.size > FEEDBACK_MAX_FILE:
+                raise ServiceError("Rasm juda katta (10 MB gacha).", "file")
+            ext = upload.name.rsplit(".", 1)[-1] if "." in upload.name else ""
+        name = request.user.name or str(request.user.phone)
+        fb = S.receive_feedback_photo(
+            fb.order_ref, name, text, "", upload.read() if upload else None, ext=ext
+        )
+        caption = fb.text or ("📷 Skrinshot saytga yuklandi" if upload else "")
+        E.feedback_received(fb, f"{name} (sayt)", caption, fb.screenshot_file_id)
+        return Response(ClientFeedbackSerializer(fb).data)
 
 
 class HandoverView(APIView):

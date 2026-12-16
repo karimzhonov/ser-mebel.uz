@@ -2412,12 +2412,26 @@ def bonus_close(ref: str, who: str) -> OrderBonus:
     return bonus_finish(bn, f"Yopdi: {who}" + (f" · olingan: {bn.got_text}" if bn.got_text else ""))
 
 
+FEEDBACK_EXT = {"jpg", "jpeg", "png", "webp", "gif"}
+
+
 def receive_feedback_photo(
-    ref: str, by_name: str, caption: str, file_id: str, content: bytes | None
+    ref: str,
+    by_name: str,
+    caption: str,
+    file_id: str,
+    content: bytes | None,
+    ext: str = "jpg",
 ) -> ClientFeedback:
-    """«Fikr oldim»: the screenshot of the client's feedback. Creates the feedback row
-    when the order never got one, stores the picture and marks it received."""
+    """«Fikr oldim»: the screenshot of the client's feedback (bot), or «✅ Fikr olindi»
+    on the site where the picture is optional (feedback taken by phone). Creates the
+    feedback row when the order never got one, stores the picture and marks it
+    received."""
     import re
+
+    ext = (ext or "").lower().lstrip(".")
+    if ext not in FEEDBACK_EXT:
+        ext = "jpg"
 
     ref = str(ref).strip().lstrip("#")
     with transaction.atomic():
@@ -2432,11 +2446,11 @@ def receive_feedback_photo(
         url = ""
         if content:
             path = default_storage.save(
-                f"finance/feedback/{re.sub(r'[^0-9A-Za-z_-]', '_', fb.order_ref)}.jpg",
+                f"finance/feedback/{re.sub(r'[^0-9A-Za-z_-]', '_', fb.order_ref)}.{ext}",
                 ContentFile(content),
             )
             url = default_storage.url(path)
-        return feedback_receive(fb, by_name, (caption or "")[:300], file_id, url)
+        return feedback_receive(fb, by_name, (caption or "").strip(), file_id, url)
 
 
 def unpaid_ready_orders(search: str = "") -> list[dict]:
