@@ -47,21 +47,37 @@ ACCOUNTANT = "is_accountant"
 
 
 # ------------------------------------------------------------------ pay dates
+# A pay day from this date of the month on is the end of the salary month itself;
+# an earlier one is in the next month (owner: «noyabr oyligi dekabrda beriladi»).
+SAME_MONTH_PAY_DAY = 25
+
+
 def pay_date(worker: Worker, ym: str) -> date:
-    """The pay day of `ym` (the 31st is the month's last day in short months);
-    without a pay day — the month's last day."""
-    _, end = month_bounds(ym)
+    """The day the salary FOR `ym` is paid. Pay day 1–24: that day of the next month
+    (pay day 5: November's salary on 5 December); 25–31: that day of `ym` itself (the
+    31st is the month's last day in short months); without a pay day — `ym`'s last day."""
     if not worker.pay_day:
-        return end
-    return end.replace(day=min(int(worker.pay_day), end.day))
+        return month_bounds(ym)[1]
+    day = int(worker.pay_day)
+    _, end = month_bounds(ym if day >= SAME_MONTH_PAY_DAY else add_months(ym, 1))
+    return end.replace(day=min(day, end.day))
 
 
 def period(worker: Worker, ym: str) -> tuple[date, date]:
     """Advances that count for the salary of `ym`: from the day after the previous pay
-    day up to this one. Without a pay day — the calendar month."""
+    day up to this one (pay day 5: November = 6 Nov – 5 Dec). Without a pay day — the
+    calendar month."""
     if not worker.pay_day:
         return month_bounds(ym)
     return pay_date(worker, add_months(ym, -1)) + timedelta(days=1), pay_date(worker, ym)
+
+
+def salary_month(worker: Worker, d: date) -> str:
+    """The salary month whose period holds `d` (the first one paid on `d` or later)."""
+    ym = add_months(d.strftime("%Y-%m"), -1)
+    while pay_date(worker, ym) < d:
+        ym = add_months(ym, 1)
+    return ym
 
 
 def next_month(worker: Worker, on: date | None = None) -> str:
@@ -69,10 +85,10 @@ def next_month(worker: Worker, on: date | None = None) -> str:
     included). Without one the salary is for a calendar month: the one just ended,
     or the current one from the 25th on."""
     t = on or today()
-    ym = t.strftime("%Y-%m")
     if not worker.pay_day:
+        ym = t.strftime("%Y-%m")
         return ym if t.day >= 25 else add_months(ym, -1)
-    return ym if pay_date(worker, ym) >= t else add_months(ym, 1)
+    return salary_month(worker, t)
 
 
 def _payments(worker: Worker, start: date, end: date) -> list:
@@ -548,10 +564,12 @@ def due_tomorrow(on: date | None = None) -> list[tuple[Worker, date]]:
     """Active workers whose pay day is tomorrow."""
     t = (on or today()) + timedelta(days=1)
     ym = t.strftime("%Y-%m")
+    # the salary paid on t is for t's month (late pay day) or the month before
+    months = (add_months(ym, -1), ym)
     return [
         (w, t)
         for w in Worker.objects.filter(is_active=True, pay_day__isnull=False)
-        if pay_date(w, ym) == t
+        if any(pay_date(w, m) == t for m in months)
     ]
 
 

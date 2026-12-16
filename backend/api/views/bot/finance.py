@@ -906,7 +906,7 @@ class FeedbackView(BotAPIView):
         fb = S.receive_feedback_photo(
             ref,
             me.name,
-            str(request.data.get("caption") or ""),
+            str(request.data.get("caption") or "")[:300],
             str(request.data.get("file_id") or ""),
             upload.read() if upload else None,
         )

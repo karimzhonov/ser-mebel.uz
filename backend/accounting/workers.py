@@ -19,7 +19,7 @@ from . import salary as SAL
 from . import services as S
 from .constants import PayType
 from .models import Worker, WorkerFile
-from .text import add_months, today
+from .text import today
 
 MAX_FILE = 10 * 1024 * 1024
 MAX_PRIOR_MONTHS = 70 * 12
@@ -162,8 +162,7 @@ def save_file(
     if kind == WorkerFile.Kind.SALARY:
         if m is None:
             raise ServiceError("Oylik varaqasi qaysi oy uchun — oyni tanlang.", "month")
-        # the month the salary is FOR (salary.period): with a pay day early in the
-        # month, «Oylik chiqarish» already works on next month's salary
+        # the month the salary is FOR (salary.period); never after the next one to pay
         last = max(date.fromisoformat(SAL.next_month(worker) + "-01"), today().replace(day=1))
         if m > last:
             raise ServiceError("Kelgusi oy uchun oylik varaqasi yuklab bo'lmaydi.", "month")
@@ -194,10 +193,9 @@ def files(worker: Worker):
 # ------------------------------------------------------------------ salary history
 def salary_month_of(worker: Worker, d: date) -> str:
     """Which salary month a payment on `d` counts for — the same periods as «Oylik
-    chiqarish» (salary.period): up to the pay day it is this month's, after it the
-    next month's. Without a pay day — the calendar month."""
-    ym = d.strftime("%Y-%m")
-    return ym if d <= SAL.pay_date(worker, ym) else add_months(ym, 1)
+    chiqarish» (salary.period). Pay day 5: 6 Nov – 5 Dec is November's (paid on 5 Dec).
+    Without a pay day — the calendar month."""
+    return SAL.salary_month(worker, d)
 
 
 def _worker_ops(worker: Worker):

@@ -188,15 +188,15 @@ def test_months_between():
 
 
 def test_months_follow_the_pay_day(admin_api, worker):
-    """With a pay day the month is the salary period of «Oylik chiqarish»: an advance
-    after the 5th counts for next month, and that month's sheet may be uploaded now."""
+    """With a pay day the month is the salary period of «Oylik chiqarish»: pay day 5
+    pays the previous month (6 Sep – 5 Oct is September's, paid on 5 Oct)."""
     worker.pay_day = 5
     worker.save()
-    assert WK.salary_month_of(worker, date(2026, 9, 5)) == "2026-09"
-    assert WK.salary_month_of(worker, date(2026, 9, 6)) == "2026-10"
+    assert WK.salary_month_of(worker, date(2026, 9, 5)) == "2026-08"
+    assert WK.salary_month_of(worker, date(2026, 9, 6)) == "2026-09"
     r = admin_api.get(f"{BASE}/{worker.pk}/months/")
-    # 10 Sep + 30 Sep → October's salary, 12 Oct → November's
-    assert [m["month"] for m in r.data] == ["2026-11", "2026-10"]
+    # 10 Sep + 30 Sep → September's salary, 12 Oct → October's
+    assert [m["month"] for m in r.data] == ["2026-10", "2026-09"]
     assert r.data[1]["advance"] == 300_000 and r.data[1]["salary"] == 2_000_000
     nxt = SAL.next_month(worker)
     assert upload(admin_api, worker, month=nxt).status_code == 201

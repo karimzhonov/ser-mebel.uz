@@ -321,7 +321,7 @@ Every event carries computed recipients (`to` / `admins` / `channel_id` / `group
 | finance.warranty_given | `letter, by_name, admins` | bot |
 | finance.site_entry_created | `task, collector_name, to, fallback` | bot collect |
 | finance.site_entry_done | `task, by_name, admins` | bot; site (`:854`) |
-| finance.feedback_received | `feedback, by_name, caption, file_id, admins` | bot |
+| finance.feedback_received | `feedback, by_name, caption, file_id, admins` (`file_id` is "" when marked on the site) | bot; site `finance/feedback/{id}/receive/` |
 | finance.bonus_done | `bonus, to, fallback, also_admins` | bot; site close (`:811`); followup |
 | finance.ready_card | `bonus, money_state, usd_rate, to, fallback` (bot GETs `card.png`) | `followup.new_ready_orders` |
 | finance.bonus_zero / bonus_term_reminder | `bonus, money_state\|rest, percent, days\|label, pct, to, fallback` | `followup.bonus_check` |

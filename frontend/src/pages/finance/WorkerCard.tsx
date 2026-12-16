@@ -354,7 +354,7 @@ function PayDayModal({ card, onClose }: { card: WorkerCard; onClose: () => void 
     >
       <Field
         label="Har oyning nechanchi sanasi"
-        hint="Oylik varag'ining davri shu kunga qarab olinadi; bir kun oldin bugalterga botda eslatma keladi. Bo'sh — oy oxiri."
+        hint="1–24: o'tgan oyning oyligi shu kuni beriladi (5 bo'lsa, noyabr oyligi 5-dekabrda; varaq davri 6-noyabr – 5-dekabr). 25–31: shu oyning oyligi. Bir kun oldin bugalterga botda eslatma keladi. Bo'sh — oy oxiri."
         error={valid ? undefined : "1 dan 31 gacha son yozing."}
       >
         <Input type="number" min={1} max={31} placeholder="masalan 10" value={payDay} disabled={!canEdit} onChange={(e) => setPayDay(e.target.value)} />

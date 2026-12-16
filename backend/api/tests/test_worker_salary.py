@@ -66,9 +66,17 @@ def test_pay_dates_and_period():
     assert SAL.pay_date(w, "2026-02") == date(2026, 2, 28)
     assert SAL.period(w, "2026-03") == (date(2026, 3, 1), date(2026, 3, 31))
     w.pay_day = 5
-    assert SAL.period(w, "2026-11") == (date(2026, 10, 6), date(2026, 11, 5))
-    assert SAL.next_month(w, date(2026, 11, 5)) == "2026-11"
-    assert SAL.next_month(w, date(2026, 11, 6)) == "2026-12"
+    # owner: November's salary is paid on 5 December
+    assert SAL.pay_date(w, "2026-11") == date(2026, 12, 5)
+    assert SAL.period(w, "2026-11") == (date(2026, 11, 6), date(2026, 12, 5))
+    assert SAL.period(w, "2026-10") == (date(2026, 10, 6), date(2026, 11, 5))
+    assert SAL.next_month(w, date(2026, 11, 5)) == "2026-10"
+    assert SAL.next_month(w, date(2026, 11, 6)) == "2026-11"
+    assert SAL.next_month(w, date(2026, 12, 3)) == "2026-11"
+    assert SAL.next_month(w, date(2026, 12, 16)) == "2026-12"
+    w.pay_day = 25  # late in the month: the month's own salary
+    assert SAL.pay_date(w, "2026-11") == date(2026, 11, 25)
+    assert SAL.next_month(w, date(2026, 11, 26)) == "2026-12"
     w.pay_day = None
     assert SAL.period(w, "2026-11") == (date(2026, 11, 1), date(2026, 11, 30))
     # no pay day: the month just ended, the current one from the 25th
@@ -83,15 +91,15 @@ def test_upload_and_fill_template(admin_api, worker):
     assert r.status_code == 200 and r.data["has_template"]
     assert r.data["salary_template_name"] == "akmal.xlsx"
 
-    r = admin_api.get(f"/api/v1/finance/workers/{worker.pk}/salary/?month=2026-11")
+    r = admin_api.get(f"/api/v1/finance/workers/{worker.pk}/salary/?month=2026-10")
     assert r.status_code == 200
     assert (r.data["date_from"], r.data["date_to"]) == (date(2026, 10, 6), date(2026, 11, 5))
-    # only advances, only this period (the 5 Oct one belongs to October's salary)
+    # only advances, only this period (the 5 Oct one belongs to September's salary)
     assert r.data["advance_total"] == 500_000 and len(r.data["advances"]) == 2
 
-    r = admin_api.get(f"/api/v1/finance/workers/{worker.pk}/salary/excel/?month=2026-11")
+    r = admin_api.get(f"/api/v1/finance/workers/{worker.pk}/salary/excel/?month=2026-10")
     assert r.status_code == 200 and r["Content-Type"] == XLSX
-    assert "filename*=UTF-8''Oylik_2026-11_Akmal.xlsx" in r["Content-Disposition"]
+    assert "filename*=UTF-8''Oylik_2026-10_Akmal.xlsx" in r["Content-Disposition"]
     wb = load_workbook(io.BytesIO(r.content))
     ws = wb.worksheets[0]
     assert ws["A1"].value.startswith("Oylik: Akmal — ") and "{" not in ws["A1"].value
@@ -107,7 +115,7 @@ def test_starter_template_and_remove(admin_api, worker):
     assert r.status_code == 200 and r["Content-Type"] == XLSX
     assert "{ism}" in [c.value for c in load_workbook(io.BytesIO(r.content)).active["B"]]
     # with no template the sheet still comes out of the starter one
-    r = admin_api.get(f"/api/v1/finance/workers/{worker.pk}/salary/excel/?month=2026-11")
+    r = admin_api.get(f"/api/v1/finance/workers/{worker.pk}/salary/excel/?month=2026-10")
     ws = load_workbook(io.BytesIO(r.content)).active
     assert ws["B3"].value == "Akmal" and ws["C13"].value == 500_000
     upload(admin_api, worker, template())
@@ -222,7 +230,7 @@ def test_office_template_is_filled_by_its_labels(admin_api, worker, members, mon
         actor_admin=True,
     )
     upload(admin_api, worker, office_template())
-    r = admin_api.get(f"/api/v1/finance/workers/{worker.pk}/salary/excel/?month=2026-11")
+    r = admin_api.get(f"/api/v1/finance/workers/{worker.pk}/salary/excel/?month=2026-10")
     wb = load_workbook(io.BytesIO(r.content))
     ws = wb["Oylik"]
     assert ws["C2"].value == "Ofis"  # filled by hand in the template: kept
@@ -255,7 +263,8 @@ def test_office_template_usd_row(admin_api, members, monkeypatch):
         actor_admin=True,
     )
     upload(admin_api, w, office_template())
-    r = admin_api.get(f"/api/v1/finance/workers/{w.pk}/salary/excel/?month=2026-11")
+    # pay day 10: October's salary = 11 Oct – 10 Nov, the 1 Nov advance is in it
+    r = admin_api.get(f"/api/v1/finance/workers/{w.pk}/salary/excel/?month=2026-10")
     ws = load_workbook(io.BytesIO(r.content))["Oylik"]
     assert (ws["E24"].value, ws["F24"].value, ws["G24"].value) == ("USD", 100, 12500)
     assert ws["B25"].value is None

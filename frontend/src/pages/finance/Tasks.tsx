@@ -439,8 +439,11 @@ function Screenshot({ url, onClose }: { url: string; onClose: () => void }) {
 }
 
 function FeedbackTab() {
+  const { can } = useAuth();
   const { state, page, set } = useUrlState({ status: "asked", date_from: "", date_to: "" });
   const [shot, setShot] = useState<string | null>(null);
+  const [receive, setReceive] = useState<Feedback | null>(null);
+  const canReceive = can("accounting.change_clientfeedback");
   const { data, isFetching } = useList<Feedback>("finance/feedback", { ...state, page });
   return (
     <Card padded={false}>
@@ -462,12 +465,60 @@ function FeedbackTab() {
           { key: "r", header: "Готов", cell: (r) => date(r.ready_date) },
           { key: "t", header: "Fikr", cell: (r) => <span className="line-clamp-2 max-w-sm text-sm">{r.text || "—"}</span> },
           { key: "b", header: "Kim oldi", cell: (r) => (r.received_by ? `${r.received_by} · ${date(r.received_date)}` : "—"), hideOnMobile: true },
-          { key: "s", header: "", cell: (r) => (r.screenshot_url ? <button className="text-brand-600 underline" onClick={() => setShot(r.screenshot_url)}>📷 Skrinshot</button> : null) },
+          {
+            key: "s",
+            header: "",
+            cell: (r) =>
+              r.screenshot_url ? (
+                <button className="text-brand-600 underline" onClick={() => setShot(r.screenshot_url)}>📷 Skrinshot</button>
+              ) : r.status !== "received" && canReceive ? (
+                <Button size="sm" onClick={() => setReceive(r)}>✅ Fikr olindi</Button>
+              ) : null,
+          },
         ]}
       />
       <Pagination page={page} count={data?.count ?? 0} onPage={(p) => set({ page: p })} />
       {shot && <Screenshot url={shot} onClose={() => setShot(null)} />}
+      {receive && <ReceiveFeedbackModal fb={receive} onClose={() => setReceive(null)} />}
     </Card>
+  );
+}
+
+/** «✅ Fikr olindi» (POST /finance/feedback/{id}/receive/): the site's twin of the bot's
+ * «📝 Fikr oldim» — the text and/or the screenshot; the row moves to «Olindi». */
+function ReceiveFeedbackModal({ fb, onClose }: { fb: Feedback; onClose: () => void }) {
+  const [text, setText] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const save = useAction(
+    () => {
+      const fd = new FormData();
+      fd.append("text", text.trim());
+      if (file) fd.append("file", file);
+      return api.post(`/finance/feedback/${fb.id}/receive/`, fd);
+    },
+    { success: "Fikr saqlandi", invalidate: ["finance"], onSuccess: onClose },
+  );
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      size="sm"
+      title={`💬 ${fb.order_ref} · ${fb.client}`}
+      footer={
+        <Button disabled={!text.trim() && !file} loading={save.isPending} onClick={() => save.mutate()}>
+          Saqlash
+        </Button>
+      }
+    >
+      <div className="space-y-3">
+        <Field label="Mijoz fikri" hint="Telefonda olingan bo'lsa — shu yerga yozing">
+          <Textarea autoFocus value={text} onChange={(e) => setText(e.target.value)} />
+        </Field>
+        <Field label="Skrinshot (ixtiyoriy)" hint="Rasm, 10 MB gacha">
+          <Input type="file" accept="image/*" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+        </Field>
+      </div>
+    </Modal>
   );
 }
 
