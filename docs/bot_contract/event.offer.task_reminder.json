@@ -1,0 +1,46 @@
+{
+  "id": "00000000-0000-0000-0000-000000003106",
+  "event": "offer.task_reminder",
+  "data": {
+    "reminder": {
+      "id": 5,
+      "text": "Mijozga qo'ng'iroq qilib, narx bo'yicha javobini so'rang",
+      "remind_at": "2026-12-25T10:00:00",
+      "by_name": "Bosh Menejer"
+    },
+    "metering": {
+      "id": 57,
+      "rev": 4,
+      "client": {
+        "fio": "Ali Valiyev",
+        "phone": "+998901112244"
+      },
+      "status": "done",
+      "status_label": "Bajarildi",
+      "date_time": "2026-11-05T10:00:00",
+      "address": "Chilonzor 9, 14-uy",
+      "map_url": "https://yandex.uz/maps/?ll=69.279737,41.311081&pt=69.279737,41.311081&z=17&l=map",
+      "has_point": true,
+      "desc": "3 xonali kvartira, oshxona",
+      "measurer": {
+        "id": 7,
+        "name": "Ali Zamerchi"
+      },
+      "operator": {
+        "id": 3,
+        "name": "Dilfuza Karimova"
+      },
+      "next_step": "design_price",
+      "cancel_reason": "",
+      "url": "https://ser-mebel.uz/meterings/57"
+    },
+    "manager": {
+      "id": 4,
+      "name": "Sardor Menejer"
+    },
+    "url": "https://ser-mebel.uz/presentations?open=m57",
+    "to": [
+      555000555
+    ]
+  }
+}

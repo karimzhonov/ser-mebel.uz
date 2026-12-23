@@ -53,8 +53,20 @@ def assignment_sms(metering_id, rev):
 @shared_task
 def offer_reminders():
     """Every minute: remind designers / pricers (soon, late, overdue) and the managers
-    who owe the client's answer, once per row revision."""
-    return services.due_offer_reminders(now())
+    who owe the client's answer, once per row revision; plus the reminders the managers
+    set for a client on «Mijozga ko'rsatish» (once each)."""
+    at = now()
+    sent = {}
+    # independent jobs: one failing must not hold the other back every minute
+    try:
+        sent.update(services.due_offer_reminders(at))
+    except Exception:  # noqa: BLE001
+        log.exception("offer reminders failed")
+    try:
+        sent["task"] = services.due_present_reminders(at)
+    except Exception:  # noqa: BLE001
+        log.exception("present reminders failed")
+    return sent
 
 
 @shared_task

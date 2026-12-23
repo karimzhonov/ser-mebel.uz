@@ -20,7 +20,9 @@ def test_common_cardstore_keeps_metering_keys():
     assert CardStore("off")._key("d12") == "off:msg:d12"
 
 
-@pytest.mark.parametrize("event", ["assigned", "reminder", "present", "changed", "order_ready"])
+@pytest.mark.parametrize(
+    "event", ["assigned", "reminder", "present", "changed", "order_ready", "task_reminder"]
+)
 async def test_event_fixtures_render(event):
     import bot.offer  # noqa: F401
 

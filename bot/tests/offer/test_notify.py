@@ -32,7 +32,7 @@ async def stored(key="d12"):
 
 
 def test_events_registered():
-    for e in ("assigned", "reminder", "present", "changed", "order_ready"):
+    for e in ("assigned", "reminder", "present", "changed", "order_ready", "task_reminder"):
         assert f"offer.{e}" in events()
 
 
@@ -273,3 +273,37 @@ async def test_order_ready_text_and_url():
         "https://ser-mebel.uz/orders/new?metering=7"
     )
     assert await stored("p15") == []
+
+
+async def test_task_reminder_plain_message_with_text_client_and_site_link():
+    b = fake_bot()
+    await dispatch(
+        envelope(
+            "offer.task_reminder",
+            reminder={
+                "id": 5,
+                "text": "Qo'ng'iroq <qiling>",
+                "remind_at": "2026-12-25T10:00:00",
+                "by_name": "Bosh",
+            },
+            metering={
+                "id": 7,
+                "client": {"fio": "Karim <b>Aliyev", "phone": "+998901234567"},
+                "address": "Yunusobod 3 & 5",
+            },
+            manager={"id": 4, "name": "Menejer"},
+            url="https://ser-mebel.uz/presentations?open=m7",
+            to=[111],
+        ),
+        b,
+    )
+    call = sent(b)[0]
+    assert call.args[0] == 111
+    text = call.args[1]
+    assert "Eslatma" in text and "Qo'ng'iroq &lt;qiling&gt;" in text
+    assert "Karim &lt;b&gt;Aliyev" in text and "+998901234567" in text
+    assert "Yunusobod 3 &amp; 5" in text and "Menejer" in text and "Qo'ydi: Bosh" in text
+    assert buttons(call.kwargs["reply_markup"]) == [
+        ("🌐 Saytda ochish", None, "https://ser-mebel.uz/presentations?open=m7")
+    ]
+    assert edits(b) == []

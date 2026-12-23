@@ -377,6 +377,29 @@ class OfferAnswerInputSerializer(serializers.Serializer):
     due_at = serializers.DateTimeField(required=False, allow_null=True, default=None)
 
 
+class PresentReminderInputSerializer(serializers.Serializer):
+    """«Mijozga ko'rsatish» → «Eslatma qo'shish»: {user (a manager), remind_at, text}."""
+
+    user = serializers.IntegerField()
+    remind_at = serializers.DateTimeField()
+    text = serializers.CharField(allow_blank=True, max_length=1000)
+
+
+def present_reminder_data(r, now, *, can_close=True) -> dict:
+    """One open reminder of a client, as the «Mijozga ko'rsatish» row shows it."""
+    return {
+        "id": r.pk,
+        "text": r.text,
+        "remind_at": r.remind_at,
+        "user": _user(r.assigned_to),
+        "created_by": _user(r.created_by),
+        "created_at": r.created_at,
+        "notified_at": r.notified_at,
+        "is_due": r.remind_at <= now,
+        "can_close": can_close,
+    }
+
+
 # --- Price ----------------------------------------------------------------------
 
 

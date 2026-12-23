@@ -1159,10 +1159,26 @@ def test_api_presentations(flow, designer, manager, make_staff):
     c = as_user(manager)
     r = c.get("/api/v1/meterings/presentations/")
     assert r.status_code == 200, r.content
-    assert set(r.data) == {"counts", "review", "working", "order_ready"}
-    assert r.data["counts"] == {"review": 0, "overdue": 0, "working": 1, "order_ready": 0}
+    assert set(r.data) == {"counts", "review", "working", "order_ready", "reminders"}
+    assert r.data["counts"] == {
+        "review": 0,
+        "overdue": 0,
+        "working": 1,
+        "order_ready": 0,
+        "reminders": 0,
+    }
     row = r.data["working"][0]
-    assert set(row) == {"metering", "design", "price", "manager", "waiting_for", "is_overdue"}
+    assert set(row) == {
+        "metering",
+        "design",
+        "price",
+        "manager",
+        "waiting_for",
+        "is_overdue",
+        "reminders",
+        "can_present",
+    }
+    assert row["reminders"] == [] and row["can_present"] is True
     assert row["waiting_for"] == "design" and row["manager"]["id"] == manager.pk
     assert row["design"]["stage"] == "work" and row["design"]["types"][0]["name"] == "Дизайн-1"
     assert row["price"]["stage"] == "work" and row["price"]["price"] is None
@@ -1501,7 +1517,13 @@ def test_presentations_filters_before_the_cap(flow, designer, manager, make_staf
     assert out["review"] == [] and out["counts"]["review"] == 0
     out = M.presentations(boss, now=NOW, manager=manager.pk, search="karim")
     assert [r["metering"].pk for r in out["review"]] == [flow.pk]
-    assert out["counts"] == {"review": 1, "overdue": 0, "working": 0, "order_ready": 0}
+    assert out["counts"] == {
+        "review": 1,
+        "overdue": 0,
+        "working": 0,
+        "order_ready": 0,
+        "reminders": 0,
+    }
     later = NOW + timedelta(hours=30)
     assert M.presentations(boss, now=later)["counts"]["overdue"] == 1
 
@@ -1880,3 +1902,122 @@ def test_client_workers_continue_the_price_and_after_the_order_only_the_boss(
     assert c(boss).patch(url, {"variant": "E"}, format="json").status_code == 200
     calc = c(boss).get(f"/api/v1/orders/{order.pk}/").data["calculation"]
     assert calc == {"id": p.pk, "can_edit": True}
+
+
+# ------------------------------------------------------------------ «Mijozga ko'rsatish» reminders
+def test_present_reminder_api_add_list_and_done(flow, manager, make_staff, clock):
+    boss = make_staff("metering.manage_metering", "metering.present_to_client", name="Bosh")
+    c = as_user(boss)
+    url = f"/api/v1/meterings/{flow.pk}/reminders/"
+    body = {"user": manager.pk, "remind_at": "2026-11-05T10:00", "text": " Qo'ng'iroq qiling "}
+    r = c.post(url, body, format="json")
+    assert r.status_code == 201, r.content
+    assert r.data["text"] == "Qo'ng'iroq qiling" and r.data["user"]["id"] == manager.pk
+    assert r.data["created_by"]["id"] == boss.pk and r.data["is_due"] is False
+    rid = r.data["id"]
+    row = as_user(manager).get("/api/v1/meterings/presentations/").data["working"][0]
+    assert [x["id"] for x in row["reminders"]] == [rid]
+    # the chosen manager closes it; a second time is refused
+    m = as_user(manager)
+    assert row["reminders"][0]["can_close"] is True
+    assert m.post(f"{url}{rid}/done/").status_code == 200
+    assert m.post(f"{url}{rid}/done/").status_code == 400
+    row = m.get("/api/v1/meterings/presentations/").data["working"][0]
+    assert row["reminders"] == []
+
+
+def test_present_reminder_rules(flow, manager, designer, make_staff, clock):
+    from metering.models import PresentReminder
+
+    url = f"/api/v1/meterings/{flow.pk}/reminders/"
+    ok = {"user": manager.pk, "remind_at": "2026-11-05T10:00", "text": "Qo'ng'iroq"}
+    # only a manager / bosh menejer / admin sets one
+    assert as_user(designer).post(url, ok, format="json").status_code == 400
+    # a plain manager: only for their own clients
+    other = make_staff("metering.present_to_client", "metering.view_metering", name="Boshqa")
+    assert as_user(other).post(url, ok, format="json").status_code == 400
+    c = as_user(manager)
+    # only a manager may be picked
+    assert c.post(url, {**ok, "user": designer.pk}, format="json").status_code == 400
+    # a time in the past, an empty text
+    assert c.post(url, {**ok, "remind_at": "2026-11-03T11:00"}, format="json").status_code == 400
+    assert c.post(url, {**ok, "text": "   "}, format="json").status_code == 400
+    assert PresentReminder.objects.count() == 0
+    # the manager may give it to another manager; that one may close it
+    r = c.post(url, {**ok, "user": other.pk}, format="json")
+    assert r.status_code == 201, r.content
+    assert as_user(other).post(f"{url}{r.data['id']}/done/").status_code == 200
+    # a zamer not finished yet is not on «Mijozga ko'rsatish»
+    open_m = Metering.objects.create(client=flow.client, manager=manager)
+    r = c.post(f"/api/v1/meterings/{open_m.pk}/reminders/", ok, format="json")
+    assert r.status_code == 400
+
+
+def test_present_reminder_sent_once_to_the_chosen_manager(flow, manager, bot_events, clock):
+    from metering.models import PresentReminder
+
+    r = M.add_present_reminder(
+        flow, by=manager, user=manager, remind_at=datetime(2026, 11, 5, 10, 0), text="Qo'ng'iroq"
+    )
+    bot_events.clear()
+    assert M.due_present_reminders(datetime(2026, 11, 5, 9, 59)) == 0
+    assert bot_events.of("offer.task_reminder") == []
+    assert M.due_present_reminders(datetime(2026, 11, 5, 10, 0)) == 1
+    ev = bot_events.one("offer.task_reminder")
+    assert ev["to"] == [9003] and ev["reminder"]["text"] == "Qo'ng'iroq"
+    assert ev["reminder"]["id"] == r.pk and ev["reminder"]["by_name"] == "Menejer"
+    assert ev["metering"]["id"] == flow.pk
+    assert ev["url"].endswith(f"/presentations?open=m{flow.pk}")
+    assert PresentReminder.objects.get(pk=r.pk).notified_at == datetime(2026, 11, 5, 10, 0)
+    assert M.due_present_reminders(datetime(2026, 11, 5, 10, 1)) == 0  # once
+    # a closed one is never sent
+    r2 = M.add_present_reminder(
+        flow, by=manager, user=manager, remind_at=datetime(2026, 11, 6, 10, 0), text="Yana"
+    )
+    M.close_present_reminder(r2, by=manager)
+    bot_events.clear()
+    assert M.due_present_reminders(datetime(2026, 11, 6, 11, 0)) == 0
+    assert bot_events.of("offer.task_reminder") == []
+
+
+def test_present_reminder_left_over_a_week_is_marked_not_sent(flow, manager, bot_events, clock):
+    from metering.models import PresentReminder
+
+    r = M.add_present_reminder(
+        flow, by=manager, user=manager, remind_at=datetime(2026, 11, 5, 10, 0), text="Eski"
+    )
+    bot_events.clear()
+    assert M.due_present_reminders(datetime(2026, 11, 20, 10, 0)) == 0
+    assert bot_events.of("offer.task_reminder") == []
+    assert PresentReminder.objects.get(pk=r.pk).notified_at is not None
+
+
+def test_present_reminder_given_to_another_manager_shows_in_their_reminders_tab(
+    flow, manager, make_staff, clock
+):
+    """Another manager's client is not in my tabs, but a reminder given to me is: it shows
+    under «Eslatmalar» and I may close it; a client that left the other tabs stays there."""
+    other = make_staff("metering.present_to_client", "metering.view_metering", name="Boshqa")
+    url = f"/api/v1/meterings/{flow.pk}/reminders/"
+    body = {"user": other.pk, "remind_at": "2026-11-05T10:00", "text": "Qo'ng'iroq"}
+    r = as_user(manager).post(url, body, format="json")
+    assert r.status_code == 201, r.content
+    c = as_user(other)
+    data = c.get("/api/v1/meterings/presentations/").data
+    assert data["working"] == [] and data["counts"]["reminders"] == 1
+    row = data["reminders"][0]
+    assert row["metering"]["id"] == flow.pk and row["reminders"][0]["can_close"] is True
+    assert row["can_present"] is False  # not their client: no answer / add buttons
+    # a third manager sees nothing of it
+    third = as_user(make_staff("metering.present_to_client", "metering.view_metering"))
+    assert third.get("/api/v1/meterings/presentations/").data["counts"]["reminders"] == 0
+    # the client's own manager sees it too, the client off every other tab still listed
+    from metering.design.models import Design
+    from metering.price.models import Price
+
+    Design.objects.filter(metering=flow).update(stage="approved")
+    Price.objects.filter(metering=flow).update(stage="declined")
+    mine = as_user(manager).get("/api/v1/meterings/presentations/").data
+    assert mine["working"] == [] and [x["metering"]["id"] for x in mine["reminders"]] == [flow.pk]
+    assert c.post(f"{url}{r.data['id']}/done/").status_code == 200
+    assert c.get("/api/v1/meterings/presentations/").data["counts"]["reminders"] == 0

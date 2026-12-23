@@ -401,13 +401,33 @@ export interface PresentationRow {
   manager: PersonRef | null;
   waiting_for: "design" | "price" | null;
   is_overdue: boolean;
+  /** the client's open reminders (soonest first) */
+  reminders: PresentReminder[];
+  /** may answer / add a reminder (false on another manager's client shown for my reminder) */
+  can_present: boolean;
+}
+
+/** «Mijozga ko'rsatish» → a manager's reminder for one client (POST /meterings/{id}/reminders/) */
+export interface PresentReminder {
+  id: number;
+  text: string;
+  remind_at: string;
+  user: UserShort | null;
+  created_by: UserShort | null;
+  created_at: string;
+  notified_at: string | null;
+  is_due: boolean;
+  /** may press «Bajarildi» (its manager, or whoever may set reminders on this client) */
+  can_close: boolean;
 }
 
 export interface Presentations {
-  counts: { review: number; overdue: number; working: number; order_ready: number };
+  counts: { review: number; overdue: number; working: number; order_ready: number; reminders: number };
   review: PresentationRow[];
   working: PresentationRow[];
   order_ready: PresentationRow[];
+  /** clients with an open reminder: mine, and those given to me (also off the other tabs) */
+  reminders: PresentationRow[];
 }
 
 /** GET /meterings/assignees/ */
