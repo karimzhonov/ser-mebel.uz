@@ -1443,8 +1443,10 @@ def sheet_costs(sheet: SalarySheet) -> list[dict]:
 
 
 # ------------------------------------------------------------------ stage 2: owed / paid
-# a salary paid a few days before the pay day still counts for that month's sheet;
-# anything earlier belongs to an older (Excel) salary and is left alone
+# a salary paid a few days before the pay day still counts for that month's sheet,
+# and so does one paid any time after the sheet was approved (the accountant hands
+# over the approved OSTATOK early); anything earlier belongs to an older (Excel)
+# salary and is left alone
 GRACE_DAYS = 5
 PAY_STATUS = {
     "none": "To'lanadigan qoldiq yo'q",
@@ -1484,11 +1486,21 @@ def _pay_row(t, part: Decimal) -> dict:
     }
 
 
+def _opens_on(sheet: SalarySheet) -> date:
+    """The first day an «Oylik» payment may pay this sheet: GRACE_DAYS before its pay
+    day, or the day it was approved if that is earlier — money handed over after the
+    approval is for an approved sheet, never an older Excel salary."""
+    opens = sheet.period_end - timedelta(days=GRACE_DAYS)
+    if sheet.approved_at:
+        opens = min(opens, timezone.localdate(sheet.approved_at))
+    return opens
+
+
 def ledger() -> dict:
     """Every approved sheet against the «Oylik» payments: {"sheets": {sheet id: {due,
     paid, payments}}, "loose": {worker key: [payments not matched to a sheet]}}.
-    A payment goes to the person's oldest approved sheet with money left whose pay day
-    is at most GRACE_DAYS after it; what is left over moves on to the next one."""
+    A payment goes to the person's oldest approved sheet with money left that it may
+    pay (`_opens_on`); what is left over moves on to the next one."""
     sheets = list(
         SalarySheet.objects.filter(status=SheetStatus.APPROVED, snapshot__isnull=False)
         .select_related("worker")
@@ -1521,7 +1533,7 @@ def ledger() -> dict:
         # one debt per sheet: SBORKA's whole OSTATOK is handed to the team (usually to
         # the bosh usta), so a payment to any partner pays the sheet, not one share
         due = max(q2((sh.snapshot.get("totals") or {}).get("rest")), ZERO)
-        entry = {"sheet": sh, "due": due, "left": due}
+        entry = {"sheet": sh, "due": due, "left": due, "opens": _opens_on(sh)}
         entries.append(entry)
         for key in _sheet_keys(sh, people):
             dues.setdefault(key, []).append(entry)
@@ -1541,7 +1553,7 @@ def ledger() -> dict:
         for d in dues[key]:
             if left <= 0:
                 break
-            if d["left"] <= 0 or t.date < d["sheet"].period_end - timedelta(days=GRACE_DAYS):
+            if d["left"] <= 0 or t.date < d["opens"]:
                 continue
             take = min(left, d["left"])
             d["left"] -= take

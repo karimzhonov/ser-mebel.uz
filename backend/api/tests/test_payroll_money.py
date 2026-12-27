@@ -242,6 +242,30 @@ def test_payment_too_early_for_any_sheet_is_shown_as_loose(admin_api, people, me
     assert [Decimal(x["amount"]) for x in p["loose"]] == [400_000]
 
 
+def test_salary_paid_early_but_after_the_sheet_was_approved_pays_it(
+    admin_api, people, members, orders
+):
+    """The accountant hands over the approved OSTATOK a week before the pay day: it is
+    that sheet's money, not an older (Excel) salary — the sheet is paid, not «loose»."""
+    from datetime import datetime
+
+    from django.utils import timezone
+
+    from payroll.models import SalarySheet
+
+    umid = people[2]  # no pay day: October's pay day is 31 Oct, the window opens 26 Oct
+    s = approved(admin_api, umid, "oddiy", month="2026-10", fixed="1000000")
+    SalarySheet.objects.filter(pk=s["id"]).update(
+        approved_at=timezone.make_aware(datetime(2026, 10, 20, 15, 0))
+    )
+    before = pay(members, "Umid", 300_000, date(2026, 10, 19))  # before approval: not it
+    pay(members, "Umid", 1_000_000, date(2026, 10, 23))
+    p = admin_api.get(f"{URL}{s['id']}/").data["payment"]
+    assert p["status"] == "paid" and Decimal(p["left"]) == 0
+    assert [Decimal(x["amount"]) for x in p["payments"]] == [1_000_000]
+    assert [x["number"] for x in p["loose"]] == [before.number]
+
+
 def test_sborka_team_money_paid_to_the_bosh_usta_pays_the_whole_sheet(
     admin_api, people, members, orders
 ):
