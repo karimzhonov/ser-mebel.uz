@@ -1216,7 +1216,7 @@ function PaymentCard({ sheet }: { sheet: SalarySheet }) {
             <AlertTriangle className="h-4 w-4" /> Hech bir varaqqa tushmagan «Oylik» to'lovlari
           </div>
           <p className="muted mb-1 text-xs">
-            Oylik kunidan {p.grace_days} kundan ko'proq oldin berilgan yoki qarzdan ortiq berilgan. Agar shu varaq uchun bo'lsa, «Amallar»da sanasini tekshiring.
+            Varaq tasdiqlanishidan oldin va oylik kunidan {p.grace_days} kundan ko'proq oldin berilgan yoki qarzdan ortiq berilgan. Agar shu varaq uchun bo'lsa, «Amallar»da sanasini tekshiring.
           </p>
           <div className="divide-y divide-amber-200/60 dark:divide-amber-500/20">
             {p.loose.map((x) => (
