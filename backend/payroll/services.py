@@ -1492,7 +1492,8 @@ def _opens_on(sheet: SalarySheet) -> date:
     approval is for an approved sheet, never an older Excel salary."""
     opens = sheet.period_end - timedelta(days=GRACE_DAYS)
     if sheet.approved_at:
-        opens = min(opens, timezone.localdate(sheet.approved_at))
+        # USE_TZ is off: approved_at is a naive local (Tashkent) time
+        opens = min(opens, sheet.approved_at.date())
     return opens
 
 
