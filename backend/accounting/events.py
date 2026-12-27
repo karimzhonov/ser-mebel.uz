@@ -385,12 +385,16 @@ def site_entry_remind(task):
 def warranty_remind(letter, days: int, step: int):
     """The warranty letter is still not handed `days` after Готов (`step` = 3/7/15/30).
     The bonus receivers (or the admins) get it with the button; from the 15-day step on
-    the admins who are not receivers get it too."""
+    the admins who are not receivers get a notice that `holders` have not handed it yet."""
     target = duty_target("is_bonus_receiver", WHO_BONUS)
     also = (
         []
         if target["fallback"] or step < 15
         else [a for a in admin_ids() if a not in target["to"]]
+    )
+    # who holds the letter: the admins' copy says «X hali bermadi», not «bering»
+    holders = (
+        [] if target["fallback"] else [m.name for m in S.duty_members("is_bonus_receiver")]
     )
     emit(
         "finance.warranty_remind",
@@ -400,6 +404,7 @@ def warranty_remind(letter, days: int, step: int):
             "days": days,
             "step": step,
             "also_admins": also,
+            "holders": holders,
         }
         | target,
     )
