@@ -1,5 +1,5 @@
 """Oylik varaqlari: the salary sheet filled in on the site instead of the office's
-Excel templates (ODDIY, SBORKA, OFIS, MENEJER, SOTUV, ZAMER). The accountant fills a
+Excel templates (ODDIY, SBORKA, OFIS, MENEJER, SOTUV, ZAMER, MOLYAR). The accountant fills a
 sheet, the boss approves it; on approval the sheet is frozen (`snapshot`) and its PDF
 lands in the folder of every worker on it. Stage 1 books no money: wallets, order
 expenses and the company totals are not touched (payroll/services.py)."""
@@ -15,6 +15,7 @@ class SheetKind(models.TextChoices):
     MENEJER = "menejer", "Menejer (fiksa + bonus)"
     SOTUV = "sotuv", "Sotuv (fiksa + bonuslar)"
     ZAMER = "zamer", "Zamer (fiksa + bonuslar)"
+    MOLYAR = "molyar", "Molyar (bo'yalgan ishlar, $)"
 
 
 class SheetStatus(models.TextChoices):
@@ -30,6 +31,7 @@ class LineSection(models.TextChoices):
     COLLECT = "collect", "Pul yechish bonusi"
     DEDUCTION = "deduction", "Ushlanma"
     CAR = "car", "Mashina puli"
+    PAINT = "paint", "Bo'yalgan ish ($)"
 
 
 class SalarySheet(models.Model):

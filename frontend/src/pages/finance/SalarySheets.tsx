@@ -33,6 +33,7 @@ import type {
   LineCalc,
   LineSection,
   OrderBonusPick,
+  PainterJobPick,
   OrderBrief,
   PayStatus,
   SalarySheet,
@@ -830,6 +831,7 @@ const SECTION_HINT: Partial<Record<LineSection, string>> = {
   collect: "Topshirilgan va pul yechilgan sana — kunlar bo'yicha foiz o'zi hisoblanadi.",
   deduction: "Beydjik va boshqa ushlanmalar. Avanslar bu yerga yozilmaydi — ular «Amallar»dan o'zi olinadi.",
   car: "Mashina puli alohida ko'rsatiladi va qoldiqqa qo'shilmaydi (Excel'dagidek).",
+  paint: "Har qator — bitta buyurtma ID va bo'yalgan ish summasi dollarda (so'm = summa × kurs). «Molyar ishlaridan olish» davrda «Bajarildi» bo'lgan ishlarni o'zi qo'shadi.",
 };
 
 function LinesCard({
@@ -854,7 +856,7 @@ function LinesCard({
   path: string;
 }) {
   const rows = form.lines.filter((l) => l.section === section);
-  const hasRef = section === "job" || section === "taken" || section === "delivered" || section === "collect";
+  const hasRef = section === "job" || section === "taken" || section === "delivered" || section === "collect" || section === "paint";
   const pct = section === "taken" ? "bonus_percent" : section === "delivered" ? "bonus2_percent" : null;
 
   const setLine = (key: number, patch: Partial<FormLine>) =>
@@ -870,7 +872,7 @@ function LinesCard({
           title: "",
           on_date: "",
           paid_on: "",
-          currency: section === "taken" || section === "delivered" || section === "collect" ? "USD" : "UZS",
+          currency: section === "taken" || section === "delivered" || section === "collect" || section === "paint" ? "USD" : "UZS",
           amount: "",
           rate: "",
           order_bonus: null,
@@ -916,10 +918,54 @@ function LinesCard({
     }
   };
 
+  // «Molyar ishlaridan olish»: the team's «Molyar» parts finished in the period → paint
+  // lines (a hand-typed row with the same ID is replaced; IDs already paid on another
+  // sheet of this worker are left out)
+  const pullPainterJobs = async () => {
+    setPulling(true);
+    try {
+      const { data } = await api.get<PainterJobPick>(`${path}painter-jobs/`);
+      const rows = data.rows.filter((r) => !r.on_sheet && Number(r.amount) > 0);
+      const elsewhere = data.rows.filter((r) => r.on_sheet);
+      if (!data.matched && rows.length) {
+        const teams = [...new Set(rows.map((r) => r.team || "—"))].join(", ");
+        if (!confirm(`Bu xodim nomiga molyar jamoasi topilmadi. Shu davrdagi ishlar «${teams}» jamoalarida. Baribir hammasi qo'shilsinmi?`)) return;
+      }
+      const refs = new Set(rows.map((r) => r.order_ref));
+      const kept = form.lines.filter((l) => !(l.section === "paint" && refs.has(normRef(l.order_ref))));
+      const added: FormLine[] = rows.map((r) => ({
+        key: nextKey(),
+        section: "paint",
+        order_ref: r.order_ref,
+        title: r.title,
+        on_date: "",
+        paid_on: "",
+        currency: "USD",
+        amount: numStr(r.amount),
+        rate: "",
+        order_bonus: null,
+      }));
+      if (added.length) upd({ lines: [...kept, ...added] });
+      toast.success(added.length ? `${added.length} ta ish qo'shildi — «Saqlash»ni bosing` : "Davrda bajarilgan yangi ish yo'q");
+      if (elsewhere.length) toast(`${elsewhere.length} ta ID oldingi varaqda bor: ` + elsewhere.map((r) => `ID ${r.order_ref} → №${r.on_sheet}`).join(", "));
+      const shared = rows.filter((r) => r.elsewhere.length);
+      if (shared.length) toast(`Boshqa xodim varag'ida ham bor: ` + shared.map((r) => `ID ${r.order_ref} → ${r.elsewhere.join(", ")}`).join("; "));
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setPulling(false);
+    }
+  };
+
   return (
     <Card className="p-5">
       <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-semibold">{opts.section_titles[section]}</h3>
+        {section === "paint" && edit && (
+          <Button variant="outline" size="sm" icon={<Download className="h-4 w-4" />} loading={pulling} onClick={pullPainterJobs}>
+            Molyar ishlaridan olish
+          </Button>
+        )}
         {section === "collect" && edit && (
           <Button variant="outline" size="sm" icon={<Download className="h-4 w-4" />} loading={pulling} onClick={pullBonuses}>
             Bonuslardan olish
@@ -957,7 +1003,7 @@ function LinesCard({
                 {section === "collect" && <th className="w-36 py-1">Pul yechildi</th>}
                 {section !== "collect" && <th className="py-1">{section === "car" ? "Izoh (oy)" : hasRef ? "Mijoz / ish nomi" : "Nomi / izoh"}</th>}
                 {(section === "collect" || section === "deduction") && <th className="w-24 py-1">Valyuta</th>}
-                <th className="w-36 py-1 text-right">{section === "taken" || section === "delivered" ? "Summa ($)" : "Summa"}</th>
+                <th className="w-36 py-1 text-right">{section === "taken" || section === "delivered" || section === "paint" ? "Summa ($)" : "Summa"}</th>
                 {section === "deduction" && <th className="w-28 py-1 text-right">Kurs</th>}
                 {section !== "job" && section !== "car" && <th className="w-32 py-1 text-right">So'mda</th>}
                 {edit && <th className="w-8" />}

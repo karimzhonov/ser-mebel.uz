@@ -8,6 +8,8 @@ The maths follow the office's Excel templates one to one:
   MENEJER  fiksa + olingan zakaz bonusi + topshirilgan zakaz bonusi − kelmagan (− shtraf)
   SOTUV /  fiksa + zakaz bonusi + pul yechish bonusi (by days, COLLECT_TIERS)
   ZAMER    + Instagram bonusi (INSTAGRAM_TIERS, $) − shtraf − kelmagan
+  MOLYAR   Σ bo'yalgan ishlar ($, by order ID) × kurs − shtraf − kelmagan − ushlanmalar
+           (rows filled from the team's finished «Molyar» parts: painter_jobs_for)
 and every sheet: − the advances (Avans) paid in the period → OSTATOK.
 
 Advances are read live from «Amallar» (oylik, pay type «Avans») until the sheet is
@@ -30,7 +32,7 @@ from __future__ import annotations
 
 import copy
 import re
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from django.db import IntegrityError, transaction
@@ -76,6 +78,7 @@ KIND_SECTIONS: dict[str, tuple[str, ...]] = {
     SheetKind.MENEJER: (LineSection.TAKEN, LineSection.DELIVERED),
     SheetKind.SOTUV: (LineSection.TAKEN, LineSection.COLLECT),
     SheetKind.ZAMER: (LineSection.TAKEN, LineSection.COLLECT),
+    SheetKind.MOLYAR: (LineSection.PAINT, LineSection.DEDUCTION),
 }
 KIND_FIELDS: dict[str, tuple[str, ...]] = {
     SheetKind.ODDIY: ("fixed", "late", "absent"),
@@ -84,9 +87,16 @@ KIND_FIELDS: dict[str, tuple[str, ...]] = {
     SheetKind.MENEJER: ("fixed", "bonus", "bonus2", "late", "absent"),
     SheetKind.SOTUV: ("fixed", "bonus", "instagram", "late", "absent"),
     SheetKind.ZAMER: ("fixed", "bonus", "instagram", "late", "absent"),
+    SheetKind.MOLYAR: ("late", "absent"),
 }
-REF_SECTIONS = {LineSection.JOB, LineSection.TAKEN, LineSection.DELIVERED, LineSection.COLLECT}
-USD_SECTIONS = {LineSection.TAKEN, LineSection.DELIVERED}  # amounts typed in $
+REF_SECTIONS = {
+    LineSection.JOB,
+    LineSection.TAKEN,
+    LineSection.DELIVERED,
+    LineSection.COLLECT,
+    LineSection.PAINT,
+}
+USD_SECTIONS = {LineSection.TAKEN, LineSection.DELIVERED}  # order sums in $ × bonus %
 SECTION_TITLES = {
     LineSection.JOB: "Bajarilgan ishlar / buyurtmalar",
     LineSection.TAKEN: "Olingan zakazlar bonusi",
@@ -94,6 +104,7 @@ SECTION_TITLES = {
     LineSection.COLLECT: "Pul yechish bonusi",
     LineSection.DEDUCTION: "Ushlanmalar (beydjik va b.)",
     LineSection.CAR: "Mashina puli (alohida, qoldiqqa kirmaydi)",
+    LineSection.PAINT: "Bo'yalgan ishlar (ID bo'yicha, $)",
 }
 
 # plain strings everywhere: rows come from the DB / JSON as "job", never as the enum
@@ -105,6 +116,8 @@ KIND_SECTIONS = {_v(k): tuple(_v(x) for x in v) for k, v in KIND_SECTIONS.items(
 KIND_FIELDS = {_v(k): v for k, v in KIND_FIELDS.items()}
 REF_SECTIONS = {_v(x) for x in REF_SECTIONS}
 USD_SECTIONS = {_v(x) for x in USD_SECTIONS}
+# the row's amount is always in $ (so'm = amount × the sheet's rate)
+DOLLAR_SECTIONS = USD_SECTIONS | {_v(LineSection.PAINT)}
 SECTION_TITLES = {_v(k): v for k, v in SECTION_TITLES.items()}
 
 HEADER_FIELDS = (
@@ -283,6 +296,129 @@ def order_bonuses_for(sheet: SalarySheet) -> dict:
     }
 
 
+# ------------------------------------------------------------------ «Molyar» jobs
+def _digits(phone) -> str:
+    return re.sub(r"\D+", "", str(phone or ""))[-9:]
+
+
+def _team_is_worker(ptype, worker: Worker) -> bool:
+    """Is this «Molyar» team (PainterType) the worker? Same phone as the team's site
+    user, or the team's / its user's name names the worker (word sets, as bonuses)."""
+    user = ptype.user if ptype.user_id else None
+    mine = _digits(worker.phone)
+    if user is not None and mine and len(mine) == 9 and _digits(user.phone) == mine:
+        return True
+    names = [ptype.name or ""] + ([user.name or ""] if user is not None else [])
+    return any(_same_person(n, worker) for n in names if n.strip())
+
+
+def _part_usd(part, rate: Decimal) -> Decimal:
+    """What a finished part pays the team, in $ (part price; else team price × m²)."""
+    money = part.price
+    if money is None and part.type_id and part.type.price is not None:
+        money_amount = D(part.type.price.amount) * D(part.square)
+        cur = str(part.type.price.currency)
+    elif money is not None:
+        money_amount, cur = D(money.amount), str(money.currency)
+    else:
+        return ZERO
+    if cur == "USD":
+        return q2(money_amount)
+    return q2(money_amount / rate) if rate > 0 else ZERO
+
+
+def _square(v) -> str:
+    return plain(q2(v)) if v else "0"
+
+
+def painter_jobs_for(sheet: SalarySheet) -> dict:
+    """«Molyar» parts finished (Bajarildi) inside the sheet's period, as PAINT rows in $.
+    Only this worker's team's parts; when no team is the worker, every finished part of
+    the period is offered with `matched: false` (the accountant decides). `on_sheet` =
+    the same order ID is already on another sheet of this worker (paid before)."""
+    from order.constants import OrderStatus
+    from order.painter.models import PainterPart
+
+    parts = list(
+        PainterPart.objects.filter(
+            done=True,
+            # USE_TZ is off: done_at is naive Tashkent time — a plain range keeps it simple
+            done_at__gte=datetime.combine(sheet.period_start, time.min),
+            done_at__lt=datetime.combine(sheet.period_end + timedelta(days=1), time.min),
+        )
+        .exclude(painter__order__status=OrderStatus.CANCELLED)
+        # an outsourced team is paid from a wallet with the order ID, never on a sheet
+        .exclude(type__outsource=True)
+        .select_related("type__user", "painter__order")
+        .order_by("done_at", "pk")
+    )
+    mine = [p for p in parts if _team_is_worker(p.type, sheet.worker)]
+    pick = mine or parts
+    refs = {str(p.painter.order.order_number) for p in pick if p.painter.order.order_number}
+    infos = S.order_infos(refs) if refs else {}
+    used: dict[str, int] = {}  # this worker's earlier sheet: never added again
+    elsewhere: dict[str, list[str]] = {}  # someone else's sheet: shown, the accountant decides
+    for ref, number, wid, name in (
+        SheetLine.objects.filter(section=LineSection.PAINT, order_ref__in=refs)
+        .exclude(sheet=sheet)
+        .values_list("order_ref", "sheet__number", "sheet__worker_id", "sheet__worker__name")
+        .order_by("sheet__number")
+    ):
+        if wid == sheet.worker_id:
+            used.setdefault(ref, number)
+        else:
+            elsewhere.setdefault(ref, []).append(f"№{number} ({name})")
+    rate = D(sheet.usd_rate)
+    rows = []
+    for p in pick:
+        ref = str(p.painter.order.order_number or "")
+        if not ref:
+            continue
+        info = infos.get(ref)
+        client = info.client if info else f"Mijoz #{ref}"
+        sq = _square(p.square)
+        rows.append(
+            {
+                "section": LineSection.PAINT.value,
+                "order_ref": ref,
+                "order_id": p.painter.order_id,
+                "title": f"{client} · {sq} m²"[:255],
+                "currency": "USD",
+                "amount": str(_part_usd(p, rate)),
+                "square": sq,
+                "team": p.type.name,
+                "done_on": p.done_at.date().isoformat() if p.done_at else None,
+                "on_sheet": used.get(ref),
+                "elsewhere": elsewhere.get(ref, []),
+            }
+        )
+    return {"matched": bool(mine), "rows": rows}
+
+
+def _add_own_painter_jobs(sheet: SalarySheet) -> None:
+    """A new MOLYAR sheet starts with this worker's team's finished parts of the period
+    (none are added when no team is matched — «Molyar ishlaridan olish» shows them)."""
+    found = painter_jobs_for(sheet)
+    if not found["matched"]:
+        return
+    free = [r for r in found["rows"] if not r["on_sheet"] and D(r["amount"]) > 0]
+    SheetLine.objects.bulk_create(
+        [
+            SheetLine(
+                sheet=sheet,
+                section=LineSection.PAINT,
+                position=i,
+                order_ref=r["order_ref"],
+                order_id=r["order_id"],
+                title=r["title"],
+                currency="USD",
+                amount=D(r["amount"]),
+            )
+            for i, r in enumerate(free, start=1)
+        ]
+    )
+
+
 # ------------------------------------------------------------------ the maths
 def _line_value(sheet: SalarySheet, ln: SheetLine) -> dict:
     """One row with what it adds to the sheet in so'm (`value`)."""
@@ -314,6 +450,8 @@ def _line_value(sheet: SalarySheet, ln: SheetLine) -> dict:
         return row
     if ln.section in (LineSection.JOB, LineSection.CAR):
         value = amount
+    elif ln.section == LineSection.PAINT:
+        value = amount * rate
     elif ln.section in USD_SECTIONS:
         pct = D(sheet.bonus_percent if ln.section == LineSection.TAKEN else sheet.bonus2_percent)
         bonus = amount * pct / HUNDRED
@@ -357,6 +495,8 @@ def compute(sheet: SalarySheet, *, lines=None, members=None) -> dict:
         earned.append(("Oklad" if kind == SheetKind.OFIS else "Fiksa (oylik maosh)", q2(sheet.fixed)))
     if kind == SheetKind.SBORKA:
         earned.append(("Jami buyurtmalar summasi", q2(total(LineSection.JOB))))
+    if LineSection.PAINT in sections:
+        earned.append(("Bo'yalgan ishlar", q2(total(LineSection.PAINT))))
     if "bonus" in fields:
         earned.append(
             (
@@ -462,6 +602,12 @@ def warnings(sheet: SalarySheet) -> list[str]:
                 + ", ".join(tracked)
                 + " — «Bonuslardan olish» bilan oling, ikki marta to'lanmasin."
             )
+    if sheet.kind == SheetKind.MOLYAR:
+        for ref, others in _paint_elsewhere(sheet).items():
+            out.append(
+                f"ID {ref} bo'yalgan ishi boshqa varaqda ham bor: {', '.join(others)} — "
+                "ikki marta to'lanmasin (bitta buyurtmani ikki jamoa bo'yagan bo'lsa — to'g'ri)."
+            )
     for ref in _sheet_cancelled_refs(sheet):
         out.append(f"Bekor qilingan buyurtma: ID {ref} — bu qator to'lanmaydi, olib tashlang.")
     if sheet.kind == SheetKind.SBORKA and sheet.snapshot is None:
@@ -477,6 +623,27 @@ def warnings(sheet: SalarySheet) -> list[str]:
                 f"Turi (Avans / Oylik) yozilmagan {len(untyped)} ta to'lov bor — varaqqa "
                 "qo'shilmadi, «Amallar»da tekshiring."
             )
+    return out
+
+
+def _paint_elsewhere(sheet: SalarySheet) -> dict[str, list[str]]:
+    """{order ID: ["№12 (Ali)", …]} — this sheet's painted IDs on other workers' sheets."""
+    refs = set(
+        sheet.lines.filter(section=LineSection.PAINT).exclude(order_ref="").values_list(
+            "order_ref", flat=True
+        )
+    )
+    out: dict[str, list[str]] = {}
+    if not refs:
+        return out
+    for ref, number, name in (
+        SheetLine.objects.filter(section=LineSection.PAINT, order_ref__in=refs)
+        .exclude(sheet__worker=sheet.worker)
+        .values_list("order_ref", "sheet__number", "sheet__worker__name")
+        .order_by("sheet__number")
+        .distinct()
+    ):
+        out.setdefault(ref, []).append(f"№{number} ({name})")
     return out
 
 
@@ -559,7 +726,7 @@ def preview_sheet(sheet: SalarySheet, data: dict) -> dict:
         cur = "USD" if ln.get("currency") == "USD" else "UZS"
         if sec in (LineSection.JOB, LineSection.CAR):
             cur = "UZS"
-        if sec in USD_SECTIONS:
+        if sec in DOLLAR_SECTIONS:
             cur = "USD"
         r = _soft_dec(ln.get("rate"))
         obj = SheetLine(
@@ -691,6 +858,8 @@ def create_sheet(worker: Worker, *, month: str | None = None, kind: str | None =
                 )
                 if LineSection.COLLECT in KIND_SECTIONS[kind]:
                     _add_own_bonuses(sheet)
+                if LineSection.PAINT in KIND_SECTIONS[kind]:
+                    _add_own_painter_jobs(sheet)
                 if kind == SheetKind.SBORKA:
                     old = list(same.members.all()) if same else []
                     if old:
@@ -871,10 +1040,10 @@ def _clean_lines(kind: str, raw, sheet: SalarySheet) -> list[dict] | None:
                 else f"{i}-qator: summa 0 dan katta bo'lsin.",
                 "lines",
             )
-        cur = ln.get("currency") or ("USD" if sec in USD_SECTIONS else "UZS")
+        cur = ln.get("currency") or ("USD" if sec in DOLLAR_SECTIONS else "UZS")
         if sec in (LineSection.JOB, LineSection.CAR):
             cur = "UZS"
-        if sec in USD_SECTIONS:
+        if sec in DOLLAR_SECTIONS:
             cur = "USD"
         if cur not in ("UZS", "USD"):
             raise ServiceError(f"{i}-qator: valyuta UZS yoki USD.", "lines")
@@ -1002,6 +1171,9 @@ def _ready(sheet: SalarySheet) -> None:
     if sheet.kind == SheetKind.SBORKA:
         if not sheet.lines.filter(section=LineSection.JOB).exists():
             raise ServiceError("Bajarilgan ishlar ro'yxati bo'sh.")
+    elif sheet.kind == SheetKind.MOLYAR:
+        if not sheet.lines.filter(section=LineSection.PAINT).exists():
+            raise ServiceError("Bo'yalgan ishlar ro'yxati bo'sh.")
     elif D(sheet.fixed) <= 0 and not sheet.lines.filter(
         section__in=KIND_SECTIONS[sheet.kind]
     ).exists():
