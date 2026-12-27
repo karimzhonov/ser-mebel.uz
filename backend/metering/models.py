@@ -146,3 +146,42 @@ class OfferAnswer(models.Model):
     class Meta:
         ordering = ["created_at", "pk"]
         indexes = [models.Index(fields=["metering", "kind"])]
+
+
+class PresentReminder(models.Model):
+    """«Mijozga ko'rsatish»: a task the manager sets for one client when it is needed
+    («25.12 da qo'ng'iroq qiling»), for a chosen manager; the bot reminds them at
+    `remind_at` (metering.services.due_present_reminders). Open until marked done."""
+
+    metering = models.ForeignKey(Metering, models.CASCADE, related_name="present_reminders")
+    text = models.CharField(max_length=500, verbose_name="Vazifa")
+    remind_at = models.DateTimeField(verbose_name="Qachon eslatish")
+    assigned_to = models.ForeignKey(
+        "oauth.User", models.PROTECT, related_name="present_reminders", verbose_name="Kimga"
+    )
+    created_by = models.ForeignKey(
+        "oauth.User", models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    done_at = models.DateTimeField(null=True, blank=True)
+    done_by = models.ForeignKey(
+        "oauth.User", models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    # set once the bot reminder went out (the once-key guards a redelivery too)
+    notified_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["remind_at", "pk"]
+        verbose_name = "Mijoz bo'yicha eslatma"
+        verbose_name_plural = "Mijoz bo'yicha eslatmalar"
+        indexes = [
+            models.Index(fields=["metering", "done_at"], name="met_prm_open"),
+            models.Index(
+                fields=["remind_at"],
+                condition=models.Q(done_at__isnull=True, notified_at__isnull=True),
+                name="met_prm_pending",
+            ),
+        ]
+
+    def __str__(self):
+        return f"#{self.pk} {self.text}"

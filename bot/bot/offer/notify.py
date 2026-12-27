@@ -1,7 +1,8 @@
 """Design / price events (backend -> bot): `offer.assigned` / `offer.reminder` send the
 card to the designer / pricer, `offer.present` the manager's card (client's answer buttons),
 `offer.changed` keeps the cards sent earlier up to date, `offer.order_ready` tells who may
-create the order. Wording lives here; the backend sends data only (docs/BOT_CONTRACT.md).
+create the order, `offer.task_reminder` is a manager's own reminder about one client.
+Wording lives here; the backend sends data only (docs/BOT_CONTRACT.md).
 The edit rule: only the chats in `to` are edited, only when the event's `rev` (per kind and
 id) is newer than the last applied one, and finished cards lose their keyboard and are
 forgotten."""
@@ -132,6 +133,15 @@ async def changed(n: Notifier, d: dict) -> None:
         text = T.moved_watch(task, d.get("by_name") or "")
         for tg in _tgs(d.get("watchers")):
             await n.send(tg, text, K.site_kb(task.get("url") or ""))
+
+
+@on("offer.task_reminder")
+async def task_reminder(n: Notifier, d: dict) -> None:
+    """A plain message (not stored, never edited): closed on the site only."""
+    text = T.task_reminder(d)
+    kb = K.site_kb(d.get("url") or "")
+    for tg in _tgs(d.get("to")):
+        await n.send(tg, text, kb)
 
 
 @on("offer.order_ready")

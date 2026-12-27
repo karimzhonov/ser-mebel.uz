@@ -192,6 +192,20 @@ def moved_watch(task: dict, by_name: str) -> str:
     )
 
 
+def task_reminder(d: dict) -> str:
+    """`offer.task_reminder`: the reminder a manager set for one client on the site."""
+    r = d.get("reminder") or {}
+    m = d.get("metering") or {}
+    rows = ["📌 <b>Eslatma: mijoz bo'yicha vazifa</b>", "", f"📝 {esc(r.get('text') or '—')}", ""]
+    rows += _client_rows(m)
+    if _name(d.get("manager")):
+        rows.append(f"🧑‍💼 {esc(_name(d['manager']))}")
+    if r.get("by_name"):
+        rows.append(f"✍️ Qo'ydi: {esc(r['by_name'])}")
+    rows += ["", "Bajarilgach saytda «Bajarildi»ni bosing"]
+    return "\n".join(rows)
+
+
 def order_ready(task: dict) -> str:
     fio = (task.get("client") or {}).get("fio") or "—"
     return f"🛒 <b>{esc(fio)}</b> narxga rozi — buyurtma rasmiylashtiring"

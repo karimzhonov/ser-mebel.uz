@@ -495,8 +495,18 @@ async def warranty_remind(n: Notifier, d: dict):
     )
     kb = ik([[b("📜 Kafolat xati berdim", f"kfx:{w['order_ref']}")]])
     await duty(n, d, text, kb=kb)
-    for chat in dict.fromkeys(d.get("also_admins") or []):
-        await n.send(chat, text, kb)
+    also = [c for c in dict.fromkeys(d.get("also_admins") or []) if c not in (d.get("to") or [])]
+    if not also:
+        return
+    # the boss is not the one to hand it: a notice about who has not, no button
+    who = ", ".join(d.get("holders") or []) or "Mas'ul xodim"
+    notice = (
+        f"📜 <b>Kafolat xati hali berilmagan</b>\n🧾 <b>{esc(w['order_ref'])} · {esc(w['client'])}</b>"
+        f"\n📅 Готов: {ddmm(d.get('ready_date'))} ({d['days']} kun o'tdi)"
+        f"\n👤 <b>{esc(who)}</b> hali kafolat xatini bermadi."
+    )
+    for chat in also:
+        await n.send(chat, notice)
 
 
 @on("finance.deadline")

@@ -1523,8 +1523,11 @@ def offer_queryset_for(user, qs, *, kind):
 
 def presentations(user, *, now, manager=None, search="") -> dict:
     """«Mijozga ko'rsatish»: what the manager owes the client. Rows are dicts
-    {metering, design, price, manager, waiting_for, is_overdue}. Scope: my meterings (and
-    those with no manager yet); everything for manage_metering and superusers.
+    {metering, design, price, manager, waiting_for, is_overdue, reminders (open ones)}.
+    Scope: my meterings (and those with no manager yet); everything for manage_metering
+    and superusers.
+    reminders = the clients with an open reminder (also those given to me by someone
+    else, and those no longer in the other tabs).
     review = the design / price is ready, the client's answer is due; working = the
     designer / pricer is still at it; order_ready = the client agreed, no order yet.
     `manager` (a user id) and `search` narrow the queryset BEFORE the row cap; `counts`
@@ -1539,9 +1542,9 @@ def presentations(user, *, now, manager=None, search="") -> dict:
     present_after = timedelta(hours=_cfg("PRESENT_REMIND_HOURS"))
     cut = now - present_after
 
-    def rows(qs, bucket):
+    def rows(qs, bucket, order=("-pk",)):
         out = []
-        for m in qs.order_by("-pk")[:AGENDA_LIMIT]:
+        for m in qs.order_by(*order)[:AGENDA_LIMIT]:
             design = getattr(m, "design", None)
             price = getattr(m, "price", None)
             waiting_for = None
@@ -1568,22 +1571,39 @@ def presentations(user, *, now, manager=None, search="") -> dict:
                     "manager": m.manager,
                     "waiting_for": waiting_for,
                     "is_overdue": overdue,
+                    "reminders": getattr(m, "open_reminders", []),
                 }
             )
         return out
 
-    base = Metering.objects.filter(status=MeteringStatus.done)
-    if not (user.is_superuser or user.has_perm(f"metering.{METERING_MANAGE_PERMISSION}")):
-        base = base.filter(Q(manager=user) | Q(manager__isnull=True))
+    from django.db.models import Exists, Min, OuterRef
+
+    from .models import PresentReminder
+
+    everyone = Metering.objects.filter(status=MeteringStatus.done)
+    open_rem = PresentReminder.objects.filter(metering=OuterRef("pk"), done_at__isnull=True)
+    boss = user.is_superuser or user.has_perm(f"metering.{METERING_MANAGE_PERMISSION}")
+    scope = Q() if boss else Q(manager=user) | Q(manager__isnull=True)
+    base = everyone.filter(scope)
+    # «Eslatmalar»: every client with an open reminder in my scope, plus any client whose
+    # reminder was given to me (another manager's client, or one that left the other tabs)
+    with_rem = everyone.filter(
+        (scope & Q(Exists(open_rem))) | Q(Exists(open_rem.filter(assigned_to=user)))
+    )
     if manager is not None:
         base = base.filter(manager_id=manager)
+        with_rem = with_rem.filter(
+            Q(manager_id=manager) | Q(Exists(open_rem.filter(assigned_to_id=manager)))
+        )
     search = (search or "").strip()
     if search:
-        base = base.filter(
+        found = (
             Q(client__fio__icontains=search)
             | Q(client__phone__icontains=search)
             | Q(address__icontains=search)
         )
+        base = base.filter(found)
+        with_rem = with_rem.filter(found)
     in_review = Q(design__stage="review") | Q(price__stage="review")
     in_work = Q(design__stage="work") | Q(price__stage="work")
     review = base.filter(in_review)
@@ -1604,17 +1624,32 @@ def presentations(user, *, now, manager=None, search="") -> dict:
         ).prefetch_related(
             "design__designtype_set",
             Prefetch("offer_answers", queryset=OfferAnswer.objects.order_by("created_at", "pk")),
+            open_reminders_prefetch(),
         )
 
     return {
         "review": rows(heavy(review), "review"),
         "working": rows(heavy(working), "working"),
         "order_ready": rows(heavy(ready), "order_ready"),
+        # soonest open reminder first: the overdue ones are never cut off by the cap
+        "reminders": rows(
+            heavy(
+                with_rem.annotate(
+                    next_remind=Min(
+                        "present_reminders__remind_at",
+                        filter=Q(present_reminders__done_at__isnull=True),
+                    )
+                )
+            ),
+            "reminders",
+            order=("next_remind", "pk"),
+        ),
         "counts": {
             "review": review.count(),
             "overdue": late_review.count() + late_working.count(),
             "working": working.count(),
             "order_ready": ready.count(),
+            "reminders": with_rem.count(),
         },
     }
 
@@ -1816,6 +1851,152 @@ def offer_answered(row, kind, m, *, by, answer):
     if answer in ("changes", "recalc"):
         # queued only now: the SMS is tied to the FINAL revision (the bump above)
         queue_offer_sms(row, kind, "assigned")
+
+
+# --- «Mijozga ko'rsatish»: a manager's reminder for one client -------------------------
+# Optional, per client (owner's rule): a «Menejer» / «Bosh menejer» sets «on <date> do
+# <text>» for a chosen manager; the bot tells that manager at the time
+# (event offer.task_reminder). Open until somebody marks it done on the site.
+
+REMINDER_TEXT_MAX = 500
+
+
+def can_remind(user) -> bool:
+    """Only a «Menejer» (metering.present_to_client), a «Bosh menejer»
+    (metering.manage_metering) or an admin sets / closes a client's reminder."""
+    from .constants import METERING_PRESENT_PERMISSION
+
+    return bool(
+        user is not None
+        and user.is_active
+        and (
+            user.is_superuser
+            or user.has_perm(f"metering.{METERING_PRESENT_PERMISSION}")
+            or user.has_perm(f"metering.{METERING_MANAGE_PERMISSION}")
+        )
+    )
+
+
+def reminder_assignees():
+    """Who a reminder may be given to: the managers only (managers(): «Menejer» and
+    «Bosh menejer» both hold present_to_client)."""
+    return managers()
+
+
+def _check_reminder_access(by, metering):
+    from core.exceptions import ServiceForbidden
+
+    # can_present = the same row scope as the «Mijozga ko'rsatish» page: a plain manager
+    # only for their own clients (and those with no manager yet), the boss for everyone
+    if not can_remind(by) or not can_present(by, metering):
+        raise ServiceForbidden("Eslatmani faqat shu mijozning menejeri yoki bosh menejer qo'yadi")
+
+
+def add_present_reminder(metering, *, by, user, remind_at, text):
+    """A new reminder {text, remind_at (future), user (a manager)} for this client."""
+    from core.exceptions import ServiceError
+
+    from .models import PresentReminder
+
+    _check_reminder_access(by, metering)
+    if metering.status != MeteringStatus.done:
+        raise ServiceError("Bu mijoz hali «Mijozga ko'rsatish»da emas")
+    text = (text or "").strip()
+    if not text:
+        raise ServiceError("Vazifani yozing", "text")
+    if len(text) > REMINDER_TEXT_MAX:
+        raise ServiceError(f"Vazifa {REMINDER_TEXT_MAX} belgidan oshmasin", "text")
+    if user is None or not reminder_assignees().filter(pk=user.pk).exists():
+        raise ServiceError("Faqat menejerni tanlash mumkin", "user")
+    if remind_at is None:
+        raise ServiceError("Eslatish vaqtini kiriting", "remind_at")
+    remind_at = remind_at.replace(second=0, microsecond=0)
+    if remind_at <= _now():
+        raise ServiceError(_PAST, "remind_at")
+    return PresentReminder.objects.create(
+        metering=metering, text=text, remind_at=remind_at, assigned_to=user, created_by=by
+    )
+
+
+def can_close_present_reminder(user, reminder, metering) -> bool:
+    """Who sees «Bajarildi»: the manager it was given to, or whoever may set reminders on
+    this client (close_present_reminder checks the same)."""
+    if not can_remind(user):
+        return False
+    return reminder.assigned_to_id == user.pk or can_present(user, metering)
+
+
+def close_present_reminder(reminder, *, by):
+    """«Bajarildi»: the reminder is closed (its manager, or whoever may set it)."""
+    from django.db import transaction
+
+    from core.exceptions import ServiceConflict, ServiceForbidden
+
+    from .models import PresentReminder
+
+    if reminder.assigned_to_id != getattr(by, "pk", None):
+        _check_reminder_access(by, reminder.metering)
+    elif not can_remind(by):
+        raise ServiceForbidden("Eslatmani faqat menejer yopadi")
+    with transaction.atomic():
+        locked = PresentReminder.objects.select_for_update().get(pk=reminder.pk)
+        if locked.done_at is not None:
+            raise ServiceConflict("Bu eslatma allaqachon bajarilgan")
+        locked.done_at = _now()
+        locked.done_by = by
+        locked.save(update_fields=["done_at", "done_by"])
+    return locked
+
+
+def open_reminders_prefetch():
+    """Prefetch of a metering's open reminders as `open_reminders` (soonest first)."""
+    from django.db.models import Prefetch
+
+    from .models import PresentReminder
+
+    return Prefetch(
+        "present_reminders",
+        queryset=PresentReminder.objects.filter(done_at__isnull=True)
+        .select_related("assigned_to", "created_by")
+        .order_by("remind_at", "pk"),
+        to_attr="open_reminders",
+    )
+
+
+def due_present_reminders(now) -> int:
+    """Every minute (metering.tasks.offer_reminders): the open reminders whose time has
+    come go to their manager once (`met:prm:{id}`), then are marked notified. One left
+    over for more than PRESENT_LOOKBACK_DAYS (the beat was down) is marked, not sent."""
+    from datetime import timedelta
+
+    from accounting.services import once
+
+    from . import events
+    from .models import PresentReminder
+
+    due = (
+        PresentReminder.objects.filter(
+            done_at__isnull=True, notified_at__isnull=True, remind_at__lte=now
+        )
+        .select_related(
+            "metering__client",
+            "metering__manager",
+            "metering__measurer",
+            "metering__invoice__assigned_to",
+            "metering__created_by",
+            "assigned_to",
+            "created_by",
+        )
+        .order_by("remind_at", "pk")
+    )
+    stale_before = now - timedelta(days=PRESENT_LOOKBACK_DAYS)
+    sent = 0
+    for r in due[:200]:
+        if r.remind_at >= stale_before and once(f"met:prm:{r.pk}"):
+            events.present_task_reminder(r)  # a no-op for a manager without Telegram
+            sent += 1
+        PresentReminder.objects.filter(pk=r.pk, notified_at__isnull=True).update(notified_at=now)
+    return sent
 
 
 # --- Dashboard: Zamer · Dizayn · Narx overview --------------------------------------

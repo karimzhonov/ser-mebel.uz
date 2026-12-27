@@ -344,6 +344,7 @@ def test_warranty_reminder_latest_step_only_and_not_when_given(members, bot_even
     assert ev["letter"]["order_ref"] == "406" and ev["step"] == 15 and ev["days"] == 20
     # Vali (300) holds the bonus duty; the boss (100) is told too from step 15
     assert ev["to"] == [300] and ev["fallback"] is False and ev["also_admins"] == [100]
+    assert ev["holders"] == ["Vali"]  # the boss's notice names who has not handed it
     followup.warranty_remind(ok_hour=False)
     assert len(bot_events.of("finance.warranty_remind")) == 1
 

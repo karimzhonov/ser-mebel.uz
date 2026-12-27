@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { Brush, Calculator, CalendarCheck, FileText, FolderOpen, Package } from "lucide-react";
+import { BellRing, Brush, Calculator, CalendarCheck, FileText, FolderOpen, Package } from "lucide-react";
 import { useGet } from "@/api/hooks";
 import type { OfferBrief, OfferKind, PresentationRow, Presentations } from "@/api/types";
 import { useAuth } from "@/auth/AuthContext";
@@ -11,16 +11,18 @@ import { money } from "@/lib/format";
 import { useUrlState } from "@/lib/useUrlState";
 import { personName } from "./meterings/actions";
 import { AnswerButtons, DueLabel, OfferStageBadge, useAssignees } from "./offers/actions";
+import { PresentReminders } from "./offers/PresentReminders";
 
 const PdfViewer = lazy(() => import("@/components/PdfViewer"));
 
-type Tab = "review" | "working" | "order_ready";
-const TABS: Tab[] = ["review", "working", "order_ready"];
+type Tab = "review" | "working" | "order_ready" | "reminders";
+const TABS: Tab[] = ["review", "working", "order_ready", "reminders"];
 
 /** «Mijozga ko'rsatish» — the manager's list: designs / prices ready to show to the client
  * (answer right here: Tasdiqladi / O'zgartirish / Rad etdi, Rozi / Qayta hisoblash / Qoniqtirmadi),
  * what is still in work, and the clients who agreed and need an order (made by the Bosh menejer). `?open=d12` / `?open=p5`
- * (the bot's «Saytda ochish») jumps to that row. */
+ * / `?open=m7` (the bot's «Saytda ochish», m = a reminder of that zamer) jumps to that row. A manager may add an optional
+ * reminder to any client («Eslatma qo'shish»: when, to which manager, what to do). */
 export default function PresentationsPage() {
   const { can } = useAuth();
   const boss = can("metering.manage_metering");
@@ -35,12 +37,16 @@ export default function PresentationsPage() {
   const [focused, setFocused] = useState<string | null>(null);
   useEffect(() => {
     if (!data || !target) return;
-    const where = TABS.find((t) => data[t].some((r) => matches(r, target)));
+    // a reminder's link (m7) opens «Eslatmalar» first
+    const order: Tab[] = target.kind === "m" ? ["reminders", ...TABS] : TABS;
+    const where = order.find((t) => data[t].some((r) => matches(r, target)));
     if (where && where !== tab) {
       set({ tab: where, open: state.open });
       return;
     }
-    const key = target.kind + target.id;
+    const row = data[where ?? tab].find((r) => matches(r, target));
+    // a zamer (m7) focuses its row; d / p keep their own anchor (the price has one too)
+    const key = target.kind === "m" && row ? anchorOf(row) : target.kind + target.id;
     setFocused(key);
     setTimeout(() => document.getElementById(`pres-${key}`)?.scrollIntoView({ behavior: "smooth", block: "center" }), 100);
   }, [data, state.open, tab]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -61,6 +67,11 @@ export default function PresentationsPage() {
             },
             { value: "working", label: "Ishda", count: c?.working },
             { value: "order_ready", label: "Buyurtmaga tayyor", count: c?.order_ready },
+            {
+              value: "reminders",
+              label: <span className={cn(data?.reminders?.some((r) => r.reminders.some((x) => x.is_due)) ? "text-rose-600 dark:text-rose-400" : "")}>Eslatmalar</span>,
+              count: c?.reminders,
+            },
           ]}
         />
         <div className="flex flex-1 flex-col gap-2 sm:flex-row lg:justify-end">
@@ -89,9 +100,23 @@ export default function PresentationsPage() {
             </ul>
           ) : (
             <Empty
-              icon={<CalendarCheck className="h-6 w-6" />}
-              title={tab === "review" ? "Ko'rsatadigan narsa yo'q" : tab === "working" ? "Ishda hech narsa yo'q" : "Buyurtmaga tayyor mijoz yo'q"}
-              text={tab === "review" ? "Dizayn yoki narx tayyor bo'lganda shu yerda va Telegramda paydo bo'ladi." : undefined}
+              icon={tab === "reminders" ? <BellRing className="h-6 w-6" /> : <CalendarCheck className="h-6 w-6" />}
+              title={
+                tab === "review"
+                  ? "Ko'rsatadigan narsa yo'q"
+                  : tab === "working"
+                    ? "Ishda hech narsa yo'q"
+                    : tab === "reminders"
+                      ? "Ochiq eslatma yo'q"
+                      : "Buyurtmaga tayyor mijoz yo'q"
+              }
+              text={
+                tab === "review"
+                  ? "Dizayn yoki narx tayyor bo'lganda shu yerda va Telegramda paydo bo'ladi."
+                  : tab === "reminders"
+                    ? "Kerakli mijozga «Eslatma qo'shish» tugmasi bilan vazifa qo'ying."
+                    : undefined
+              }
             />
           )}
         </Card>
@@ -100,13 +125,20 @@ export default function PresentationsPage() {
   );
 }
 
-function parseOpen(v: string): { kind: "d" | "p"; id: number } | null {
-  const m = /^([dp])(\d+)$/.exec(v || "");
-  return m ? { kind: m[1] as "d" | "p", id: Number(m[2]) } : null;
+type Target = { kind: "d" | "p" | "m"; id: number };
+
+function parseOpen(v: string): Target | null {
+  const m = /^([dpm])(\d+)$/.exec(v || "");
+  return m ? { kind: m[1] as Target["kind"], id: Number(m[2]) } : null;
 }
 
-function matches(r: PresentationRow, t: { kind: "d" | "p"; id: number }) {
-  return t.kind === "d" ? r.design?.id === t.id : r.price?.id === t.id;
+function matches(r: PresentationRow, t: Target) {
+  return t.kind === "d" ? r.design?.id === t.id : t.kind === "p" ? r.price?.id === t.id : r.metering.id === t.id;
+}
+
+/** the row's scroll anchor / focus key: d{design} | p{price} | m{zamer} */
+function anchorOf(r: PresentationRow) {
+  return r.design ? `d${r.design.id}` : r.price ? `p${r.price.id}` : `m${r.metering.id}`;
 }
 
 function PresentationItem({ row: r, tab, focused }: { row: PresentationRow; tab: Tab; focused: string | null }) {
@@ -114,8 +146,8 @@ function PresentationItem({ row: r, tab, focused }: { row: PresentationRow; tab:
   // owner's rule: the managers' ready clients go to the «Bosh menejer», who makes the order
   const canOrder = can("order.add_order") && can("metering.manage_metering");
   const m = r.metering;
-  const isFocused = (!!r.design && focused === `d${r.design.id}`) || (!!r.price && focused === `p${r.price.id}`);
-  const anchor = r.design ? `d${r.design.id}` : r.price ? `p${r.price.id}` : `m${m.id}`;
+  const anchor = anchorOf(r);
+  const isFocused = focused === anchor || (!!r.price && focused === `p${r.price.id}`);
   return (
     <li
       id={`pres-${anchor}`}
@@ -143,8 +175,9 @@ function PresentationItem({ row: r, tab, focused }: { row: PresentationRow; tab:
       </div>
 
       <div className="mt-3 space-y-3">
-        {r.design && <OfferLine kind="design" offer={r.design} client={m.client.fio} />}
-        {r.price && <OfferLine kind="price" offer={r.price} client={m.client.fio} />}
+        {r.design && <OfferLine kind="design" offer={r.design} client={m.client.fio} canAnswer={r.can_present} />}
+        {r.price && <OfferLine kind="price" offer={r.price} client={m.client.fio} canAnswer={r.can_present} />}
+        <PresentReminders meteringId={m.id} manager={r.manager} reminders={r.reminders ?? []} canAdd={r.can_present} />
         {tab === "working" && r.waiting_for && (
           <p className="muted text-xs">{r.waiting_for === "design" ? "Dizayn tayyorlanmoqda" : "Narx hisoblanmoqda"} — tayyor bo'lsa xabar keladi.</p>
         )}
@@ -165,7 +198,7 @@ function PresentationItem({ row: r, tab, focused }: { row: PresentationRow; tab:
 }
 
 /** one design / price of the client: stage, who, deadline, files / PDF, and the answer buttons when it's at the client */
-function OfferLine({ kind, offer: o, client }: { kind: OfferKind; offer: OfferBrief; client: string }) {
+function OfferLine({ kind, offer: o, client, canAnswer = true }: { kind: OfferKind; offer: OfferBrief; client: string; canAnswer?: boolean }) {
   const [folder, setFolder] = useState<number | null>(null);
   const [pdf, setPdf] = useState(false);
   const Icon = kind === "design" ? Brush : Calculator;
@@ -212,7 +245,7 @@ function OfferLine({ kind, offer: o, client }: { kind: OfferKind; offer: OfferBr
       )}
       {o.last_comment && o.round > 1 && <div className="muted mt-1 line-clamp-2 text-xs">✏️ {o.last_comment}</div>}
       {files && <div className="mt-2 flex flex-wrap gap-2">{files}</div>}
-      {review && <AnswerButtons big className="mt-3" kind={kind} id={o.id} client={client} />}
+      {review && canAnswer && <AnswerButtons big className="mt-3" kind={kind} id={o.id} client={client} />}
       {folder && <FolderModal folderId={folder} onClose={() => setFolder(null)} />}
       {pdf && (
         <Suspense fallback={null}>

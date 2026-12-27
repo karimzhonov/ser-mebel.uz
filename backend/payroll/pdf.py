@@ -155,6 +155,13 @@ def _section(L: Layout, sec: dict, lines: list[dict]) -> list:
             body.append([P(i), P(ln["order_ref"]), P(short(ln["title"], 60)), P(money(ln["value"]), **R)])
         body.append(["", "", P("JAMI", bold=True), P(money(sec["total"]), bold=True, **R)])
         out.append(L.grid(body, L.ws(9 * mm, 20 * mm, None, 36 * mm), bold_last=True))
+    elif key == "paint":
+        body = [[P("№", bold=True), P("ID", bold=True), P("Mijoz / ish nomi", bold=True), P("Summa ($)", bold=True, **R), P("So'mda", bold=True, **R)]]
+        usd_total = sum((Decimal(str(ln["amount"] or 0)) for ln in rows), Decimal(0))
+        for i, ln in enumerate(rows, 1):
+            body.append([P(i), P(ln["order_ref"]), P(short(ln["title"], 55)), P(usd(ln["amount"]), **R), P(money(ln["value"]), **R)])
+        body.append(["", "", P("JAMI", bold=True), P(usd(usd_total), bold=True, **R), P(money(sec["total"]), bold=True, **R)])
+        out.append(L.grid(body, L.ws(9 * mm, 18 * mm, None, 26 * mm, 34 * mm), bold_last=True))
     elif key in ("taken", "delivered"):
         body = [[P("№", bold=True), P("ID", bold=True), P("Mijoz / ish nomi", bold=True), P("Zakaz ($)", bold=True, **R), P("Foiz", bold=True, **R), P("Bonus (so'm)", bold=True, **R)]]
         for i, ln in enumerate(rows, 1):

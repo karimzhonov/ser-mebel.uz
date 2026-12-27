@@ -111,12 +111,14 @@ from ..serializers.metering import (
     OfferDueSerializer,
     OfferPersonSerializer,
     OtherDaySerializer,
+    PresentReminderInputSerializer,
     PriceDetailSerializer,
     PriceSerializer,
     RoomInputSerializer,
     RoomTypeSerializer,
     SetMeasurerSerializer,
     can_assign_tasks,
+    present_reminder_data,
 )
 from ..serializers.offers import offer_brief
 from ..utils import apply_period, csv_values, int_param, timeseries
@@ -143,8 +145,9 @@ def _assignee_filter(qs, request):
     return qs
 
 
-def _presentation_row(row, ctx):
-    """One «Mijozga ko'rsatish» row: serialized metering + design / price briefs."""
+def _presentation_row(row, ctx, now, user):
+    """One «Mijozga ko'rsatish» row: serialized metering + design / price briefs + the
+    client's open reminders."""
     from ..serializers.metering import _user
 
     m = row["metering"]
@@ -162,6 +165,15 @@ def _presentation_row(row, ctx):
         "manager": _user(m.manager),
         "waiting_for": row["waiting_for"],
         "is_overdue": row["is_overdue"],
+        # may answer / add a reminder here (a reminder given to me can be of another
+        # manager's client: I only see it and close my reminder)
+        "can_present": metering_services.can_present(user, m),
+        "reminders": [
+            present_reminder_data(
+                r, now, can_close=metering_services.can_close_present_reminder(user, r, m)
+            )
+            for r in row.get("reminders", [])
+        ],
     }
 
 
@@ -174,7 +186,7 @@ class MeteringViewSet(viewsets.ModelViewSet):
 
     def get_permissions(self):
         # these check their own (offer) permissions: view_metering is not required
-        if self.action in ("presentations", "assignees"):
+        if self.action in ("presentations", "assignees", "add_reminder", "reminder_done"):
             return [IsStaffUser()]
         return super().get_permissions()
 
@@ -461,7 +473,8 @@ class MeteringViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=["get"])
     def presentations(self, request):
         """«Mijozga ko'rsatish»: ?manager=me|<id>&search= -> {counts, review, working,
-        order_ready}; row = {metering, design, price, manager, waiting_for, is_overdue}."""
+        order_ready, reminders}; row = {metering, design, price, manager, waiting_for,
+        is_overdue, reminders}."""
         user = request.user
         if not (
             user.is_superuser
@@ -474,19 +487,54 @@ class MeteringViewSet(viewsets.ModelViewSet):
             wanted = user.pk
         else:
             wanted = int_param(request.query_params, "manager")
+        now = metering_services._now()
         data = presentations(
             user,
-            now=metering_services._now(),
+            now=now,
             manager=wanted,
             search=request.query_params.get("search") or "",
         )
         ctx = self.get_serializer_context()
         out = {
-            key: [_presentation_row(r, ctx) for r in data[key]]
-            for key in ("review", "working", "order_ready")
+            key: [_presentation_row(r, ctx, now, user) for r in data[key]]
+            for key in ("review", "working", "order_ready", "reminders")
         }
         out["counts"] = data["counts"]
         return Response(out)
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="reminders",
+        serializer_class=PresentReminderInputSerializer,
+    )
+    def add_reminder(self, request, pk=None):
+        """«Mijozga ko'rsatish»: a reminder for this client {user, remind_at, text}; only a
+        manager / bosh menejer, only a manager may be picked (metering.services)."""
+        body = PresentReminderInputSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        d = body.validated_data
+        metering = get_object_or_404(Metering.objects.select_related("manager"), pk=pk)
+        user = get_user_model().objects.filter(pk=d["user"]).first()
+        r = metering_services.add_present_reminder(
+            metering, by=request.user, user=user, remind_at=d["remind_at"], text=d["text"]
+        )
+        return Response(
+            present_reminder_data(r, metering_services._now()), status=status.HTTP_201_CREATED
+        )
+
+    @action(detail=True, methods=["post"], url_path=r"reminders/(?P<reminder_id>\d+)/done")
+    def reminder_done(self, request, pk=None, reminder_id=None):
+        """«Bajarildi»: close one reminder of this client."""
+        from metering.models import PresentReminder
+
+        r = get_object_or_404(
+            PresentReminder.objects.select_related("metering__manager"),
+            pk=reminder_id,
+            metering_id=pk,
+        )
+        r = metering_services.close_present_reminder(r, by=request.user)
+        return Response(present_reminder_data(r, metering_services._now()))
 
     @action(detail=True, methods=["post"], serializer_class=AssignTasksSerializer)
     def assign(self, request, pk=None):

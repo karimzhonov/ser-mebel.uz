@@ -139,6 +139,12 @@ class SalarySheetViewSet(
         require_perm(request.user, CHANGE)
         return Response(P.order_bonuses_for(self.get_object()))
 
+    @action(detail=True, methods=["get"], url_path="painter-jobs")
+    def painter_jobs(self, request, pk=None):
+        """«Molyar» parts finished in the sheet's period, for «Molyar ishlaridan olish»."""
+        require_perm(request.user, CHANGE)
+        return Response(P.painter_jobs_for(self.get_object()))
+
     @action(detail=True, methods=["post"])
     def submit(self, request, pk=None):
         require_perm(request.user, CHANGE)

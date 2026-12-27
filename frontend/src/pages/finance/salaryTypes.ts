@@ -1,9 +1,10 @@
 /** «Oylik varaqlari» (backend payroll/services.py → api/views/payroll.py). Money comes
  * as decimal strings from the sheet view, as numbers in the list. */
 
-export type SheetKind = "oddiy" | "sborka" | "ofis" | "menejer" | "sotuv" | "zamer";
+export type SheetKind = "oddiy" | "sborka" | "ofis" | "menejer" | "sotuv" | "zamer" | "molyar";
 export type SheetStatus = "draft" | "submitted" | "approved";
-export type LineSection = "job" | "taken" | "delivered" | "collect" | "deduction" | "car";
+/** paint: «Molyar» — painted work per order ID, the amount always in $ */
+export type LineSection = "job" | "taken" | "delivered" | "collect" | "deduction" | "car" | "paint";
 export type SheetField = "fixed" | "bonus" | "bonus2" | "late" | "absent" | "instagram";
 
 export interface SheetListRow {
@@ -101,6 +102,24 @@ export interface OrderBonusPick {
     bonus: string;
     receiver: string;
     on_sheet: number | null;
+  }[];
+}
+
+/** GET …/painter-jobs/ — «Molyar» parts finished in the sheet's period (MOLYAR sheets) */
+export interface PainterJobPick {
+  /** false: no team is this worker — every finished part of the period is offered */
+  matched: boolean;
+  rows: {
+    order_ref: string;
+    title: string;
+    amount: string;
+    square: string;
+    team: string;
+    done_on: string | null;
+    /** already on another sheet of this worker (that sheet's №) */
+    on_sheet: number | null;
+    /** the same ID on other workers' sheets («№12 (Ali)») — added anyway, check it */
+    elsewhere: string[];
   }[];
 }
 

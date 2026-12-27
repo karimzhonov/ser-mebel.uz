@@ -113,3 +113,17 @@ async def test_advance_requested_card_has_three_buttons(be):
     assert "№512" in text and "500.00 $" in text
     datas = [btn.callback_data for row in kw["reply_markup"].inline_keyboard for btn in row]
     assert datas == ["avk:12", "avs:12", "avn:12"]
+
+
+async def test_warranty_remind_boss_gets_a_notice_not_the_task(be):
+    env = fx("event.finance.warranty_remind")
+    d = env["data"]
+    bot = fake_bot()
+    await dispatch(env, bot)
+    sent = {c.args[0]: c for c in bot.send_message.call_args_list}
+    holder = sent[d["to"][0]]
+    assert "kafolat xatini bering" in holder.args[1]
+    assert holder.kwargs.get("reply_markup") is not None  # «Kafolat xati berdim»
+    boss = sent[d["also_admins"][0]]
+    assert "Umid</b> hali kafolat xatini bermadi" in boss.args[1]
+    assert "bering" not in boss.args[1] and boss.kwargs.get("reply_markup") is None

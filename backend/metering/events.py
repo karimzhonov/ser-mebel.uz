@@ -182,6 +182,33 @@ def offer_changed(obj, kind, *, how, by=None, to_users=(), to_name=None, answer=
 
 
 @_safe
+def present_task_reminder(reminder):
+    """«Mijozga ko'rsatish»: the reminder a manager set for one client is due; to the
+    manager it was given to (services.due_present_reminders)."""
+    from call_center.dto import dt
+
+    to = _tg(reminder.assigned_to)
+    if not to:
+        return
+    m = reminder.metering
+    emit(
+        "offer.task_reminder",
+        {
+            "reminder": {
+                "id": reminder.pk,
+                "text": reminder.text,
+                "remind_at": dt(reminder.remind_at),
+                "by_name": user_ref(reminder.created_by)["name"] if reminder.created_by else None,
+            },
+            "metering": dto.metering_brief(m),
+            "manager": user_ref(m.manager),
+            "url": f"{_base()}/presentations?open=m{m.pk}",
+            "to": to,
+        },
+    )
+
+
+@_safe
 def offer_order_ready(price, *, to_users):
     """The client agreed to the price: the «Bosh menejer» makes the order (every one is
     told; `to_users` is the fallback when none of them has Telegram)."""
