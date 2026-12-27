@@ -249,14 +249,12 @@ def test_salary_paid_early_but_after_the_sheet_was_approved_pays_it(
     that sheet's money, not an older (Excel) salary — the sheet is paid, not «loose»."""
     from datetime import datetime
 
-    from django.utils import timezone
-
     from payroll.models import SalarySheet
 
     umid = people[2]  # no pay day: October's pay day is 31 Oct, the window opens 26 Oct
     s = approved(admin_api, umid, "oddiy", month="2026-10", fixed="1000000")
     SalarySheet.objects.filter(pk=s["id"]).update(
-        approved_at=timezone.make_aware(datetime(2026, 10, 20, 15, 0))
+        approved_at=datetime(2026, 10, 20, 15, 0)  # naive, as stored (USE_TZ = False)
     )
     before = pay(members, "Umid", 300_000, date(2026, 10, 19))  # before approval: not it
     pay(members, "Umid", 1_000_000, date(2026, 10, 23))
